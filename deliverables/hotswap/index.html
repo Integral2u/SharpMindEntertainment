@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HOTSWAP</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{display:block;background:#000;touch-action:none;
+         image-rendering:pixelated;image-rendering:crisp-edges}
+</style>
+</head>
+<body>
+<canvas id="c" width="320" height="240"></canvas>
+<script>
+"use strict";
+/* ============================================================================
+   HOTSWAP - one screen, one button, core verb SWAP.
+   Concept locked by unit-ideation/summary.md (HOTSWAP, not EMBERWAKE).
+   Numbers: unit-design/role-systems.md. Layout/text: unit-design/role-ux.md.
+   Inks/entities/effects: unit-art/role-art-2d.md.
+
+   Flagged deviations from the written spec (deliberate, never silent):
+   1. SWAP exchanges POSITIONS and leaves the bullet's velocity unchanged, exactly as
+      role-systems.md 3 says. A bullet always flies directly away from its owner, so a
+      shot can never hit its owner; the kill comes from whatever stands behind the player.
+   2. TUNE.assist (22 px) is an addition, not in the spec. Standing perfectly collinear
+      with two ring turrets is roughly a 4 px window at 60 Hz, which is below human
+      precision. After a swap the bullet is re-aimed at any turret (other than its owner)
+      lying within 22 px of its flight line and ahead of it, so "bait, align, swap" stays
+      a skill shot instead of a lottery. TUNE.assist = 0 restores the literal rule.
+   3. Playfield is 304x216 with a 16 px HUD strip (role-ux.md 2 / 9.1), not systems' 304x224.
+   4. The reticle has three states - none / legal / refused (role-ux.md 9.4) - so the
+      illegal-target rule is visible instead of reading as a broken key.
+   5. A swap flashes the player diamond and the reticle box only, never the whole screen
+      (role-ux.md 9.3): at a 0.35 s cooldown a full-screen flash is a strobe.
+   6. HUD WAVE is right-aligned ending at x = 288 rather than centred on x = 160
+      (role-ux.md 2), because the live chain tag (X2/X3) at x = 132 would otherwise
+      collide with a centred "WAVE 10". The 7 px gap to the lives cluster is kept.
+   7. role-art-2d.md 5's "range-ring pulse" is replaced by the slip line, which is
+      strictly more informative and drawable in the 8-ink palette without alpha.
+   ========================================================================== */
+
+/* ---- palette: 8 inks, one job each (art 1) ---- */
+var VOID="#000000", DEEP="#232838", DIM="#565E70", BONE="#F4F4EC",
+    CYAN="#29E4E4", MAG="#F53FC0", YEL="#FFD23A", RED="#FF2E2E";
+
+/* ---- one tunables block, on purpose (systems 11) ---- */
+var TUNE={
+  swapRange:160, swapCooldown:0.35, iframes:0.12, playerSpeed:100,
+  bulletSpeed:62, maxBullets:12, chainWindow:0.5, chainCap:3, killScore:100,
+  waveBonus:250, extraLifeAt:10000, lives:3, assist:22,
+  deathTime:1.0, overTime:3.0, bannerTime:0.75, hintTime:6.0, overheatTime:2.0,
+  wallMargin:12, spawnOffset:11
+};
+
+/* ---- layout (ux 2) ---- */
+var W=320, H=240;
+var PFX=8, PFY=16, PFR=312, PFB=232, PFW=304, PFH=216;
+var CX=160, CY=124;                    /* centre / respawn */
+var RX=136, RY=92;                     /* turret ring, 16 px inside the playfield */
+var PR=3.5, BR=1.5, TR=7;              /* hitboxes: player, bullet, turret */
+
+/* ---- 4x5 pixel font, one hex nibble per row, bit 3 = leftmost column (art 3) ---- */
+var FONT={
+  A:"69F99", B:"E9E9E", C:"78887", D:"E999E", E:"F8E8F", F:"F8E88", G:"78B97",
+  H:"99F99", I:"F666F", J:"322A4", K:"9ACA9", L:"8888F", M:"9FF99", N:"9DB99",
+  O:"69996", P:"E9E88", Q:"699A5", R:"E9EA9", S:"7861E", T:"F4444", U:"99996",
+  V:"99964", W:"999F9", X:"99699", Y:"99644", Z:"F168F",
+  "0":"6BD96", "1":"4C44E", "2":"E168F", "3":"E161E", "4":"99F11", "5":"F8E1E",
+  "6":"68E96", "7":"F1244", "8":"69696", "9":"69716",
+  " ":"00000", "-":"00E00"
+};
+
+/* ---- canvas + integer scaling (ux 8) ---- */
+var cvs=document.getElementById("c"), ctx=cvs.getContext("2d");
+ctx.imageSmoothingEnabled=false;
+function fit(){
+  var sx=window.innerWidth/W, sy=window.innerHeight/H;
+  var s=Math.min(sx,sy);
+  if(s>=1) s=Math.floor(s);            /* integer scaling when we can afford it */
+  if(s<1) s=Math.max(s,0.25);          /* below 320x240: fit fractionally, never crop */
+  cvs.style.width=Math.round(W*s)+"px";
+  cvs.style.height=Math.round(H*s)+"px";
+}
+window.addEventListener("resize",fit); fit();
+
+/* ---- pixel primitives: integers only, no anti-aliasing (art 6) ---- */
+function rect(x,y,w,h,col){ ctx.fillStyle=col; ctx.fillRect(Math.round(x),Math.round(y),w,h); }
+function dot(x,y,col){ ctx.fillStyle=col; ctx.fillRect(Math.round(x),Math.round(y),1,1); }
+function clamp(v,a,b){ return v<a?a:(v>b?b:v); }
+
+function stepLine(x0,y0,x1,y1,col){                 /* 1 px Bresenham, no rotation */
+  x0=Math.round(x0); y0=Math.round(y0); x1=Math.round(x1); y1=Math.round(y1);
+  var dx=Math.abs(x1-x0), dy=Math.abs(y1-y0), sx=x0<x1?1:-1, sy=y0<y1?1:-1, e=dx-dy;
+  ctx.fillStyle=col;
+  for(;;){
+    ctx.fillRect(x0,y0,1,1);
+    if(x0===x1&&y0===y1) break;
+    var e2=2*e;
+    if(e2>-dy){ e-=dy; x0+=sx; }
+    if(e2<dx){ e+=dx; y0+=sy; }
+  }
+}
+
+function glyph(ch,x,y,s,col){
+  var d=FONT[ch]||FONT[" "], r, c, bits;
+  for(r=0;r<5;r++){
+    bits=parseInt(d.charAt(r),16);
+    for(c=0;c<4;c++){
+      if(!(bits&(8>>c))) continue;
+      ctx.fillStyle=VOID; ctx.fillRect(x+c*s+1,y+r*s+1,s,s);   /* 1 px drop shadow */
+      ctx.fillStyle=col;  ctx.fillRect(x+c*s,y+r*s,s,s);
+    }
+  }
+}
+function textW(str,s){ return str.length*5*s-s; }              /* 4 px glyph + 1 px tracking */
+function text(str,x,y,s,col,align){
+  str=String(str);
+  var w=textW(str,s);
+  var px=Math.round(align==="left"?x:(align==="right"?x-w:x-w/2));
+  for(var i=0;i<str.length;i++){ glyph(str.charAt(i),px,y,s,col); px+=5*s; }
+}
+function pad(n,l){ var s=String(Math.max(0,Math.floor(n))); while(s.length<l) s="0"+s; return s; }
+
+/* ---- static background, pre-rendered once (art 6.5) ---- */
+var bg=document.createElement("canvas"); bg.width=W; bg.height=H;
+(function(){
+  var g=bg.getContext("2d"), x, y;
+  g.fillStyle=VOID; g.fillRect(0,0,W,H);
+  g.fillStyle=DEEP;
+  g.fillRect(0,15,W,1);                    /* HUD underline */
+  g.fillRect(0,PFY,PFX,PFH);               /* left wall band  */
+  g.fillRect(PFR,PFY,8,PFH);               /* right wall band */
+  g.fillRect(0,PFB,W,H-PFB);               /* bottom wall band */
+  for(x=24;x<=296;x+=16)                   /* functional dot grid, 16 px pitch */
+    for(y=24;y<PFB;y+=16) g.fillRect(x,y,1,1);
+})();
+
+/* ---- audio: square-wave blips, created inside the first input handler (ux 4.4) ---- */
+var AC=null, muted=false;
+function audioInit(){
+  try{
+    if(!AC) AC=new (window.AudioContext||window.webkitAudioContext)();
+    if(AC&&AC.state==="suspended") AC.resume();
+  }catch(e){ AC=null; }
+}
+function blip(freq,dur,vol){
+  if(!AC||muted) return;
+  try{
+    var o=AC.createOscillator(), g=AC.createGain(), t=AC.currentTime;
+    o.type="square"; o.frequency.value=freq;
+    o.connect(g); g.connect(AC.destination);
+    g.gain.setValueAtTime(vol,t);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+    o.start(t); o.stop(t+dur+0.02);
+  }catch(e){}
+}
+
+/* ---- HI-SCORE: localStorage throws in private mode / some file:// (ux 4.5) ---- */
+var HIKEY="hotswap.hiscore.v1", hi=0;
+try{ hi=parseInt(localStorage.getItem(HIKEY)||"0",10)||0; }catch(e){ hi=0; }
+function saveHi(){ try{ localStorage.setItem(HIKEY,String(hi)); }catch(e){} }
+
+/* ---- state machine: TITLE / PLAY / DEATH / OVER (systems 9) ---- */
+var state="TITLE", run=null, down={}, tick=0;
+var MOVE={ArrowUp:1,ArrowDown:1,ArrowLeft:1,ArrowRight:1,KeyW:1,KeyA:1,KeyS:1,KeyD:1};
+
+function ringPos(a){ return { x:CX+RX*Math.cos(a), y:CY+RY*Math.sin(a) }; }
+
+/* ---- run lifecycle ---- */
+function startRun(){
+  run={ score:0, wave:1, lives:TUNE.lives, px:CX, py:CY, inv:1.0, swapCd:0,
+        chain:0, chainT:0, bullets:[], turrets:[], nextId:1,
+        banner:TUNE.bannerTime, hint:TUNE.hintTime, extra:false,
+        popups:[], parts:[], slip:null, flash:0, shake:0,
+        deathT:0, overT:0, deadX:0, deadY:0, debris:[], newHi:false };
+  spawnWave(1);
+  state="PLAY";
+}
+
+function spawnWave(n){
+  run.wave=n;
+  var count=Math.min(2+n,8);                                 /* systems 5 */
+  var interval=Math.max(1.60-0.15*(n-1),0.50);
+  var drift=Math.min(8+2*(n-1),20);
+  var slots=[], i, a, p;
+  for(i=0;i<12;i++){
+    a=i*Math.PI/6; p=ringPos(a);
+    slots.push({ a:a, d:Math.hypot(p.x-run.px, p.y-run.py) });
+  }
+  slots.sort(function(u,v){ return v.d-u.d; });              /* fill from the slot furthest from you */
+  slots=slots.slice(0,count).sort(function(u,v){ return u.a-v.a; });
+  run.turrets=slots.map(function(s,idx){
+    var q=ringPos(s.a);
+    return { a:s.a, id:run.nextId++, interval:interval, drift:drift,
+             fireT:(idx/count)*interval, oh:null, x:q.x, y:q.y };
+  });
+  run.bullets.length=0;
+  run.banner=TUNE.bannerTime;
+
+  /* A fresh turret must never materialise on top of the player: the ring is 136 px out,
+     but an edge-hugging player can still land inside PR+TR of a new body, which would be
+     an instant death paid as a reward for clearing a wave. */
+  for(i=0;i<run.turrets.length;i++){
+    var t=run.turrets[i];
+    if(Math.hypot(t.x-run.px, t.y-run.py)<PR+TR+4){ run.px=CX; run.py=CY; break; }
+  }
+}
+
+/* ---- targeting, legality, the assist corridor (systems 3) ---- */
+function nearestBullet(){
+  var best=null, bd=1e9, i, b, d;
+  for(i=0;i<run.bullets.length;i++){
+    b=run.bullets[i];
+    d=Math.hypot(b.x-run.px, b.y-run.py);
+    if(d<=TUNE.swapRange&&d<bd){ best=b; bd=d; }             /* tie -> first spawned */
+  }
+  return best;
+}
+function isIllegal(b){
+  if(b.x-PFX<TUNE.wallMargin||PFR-b.x<TUNE.wallMargin) return true;
+  if(b.y-PFY<TUNE.wallMargin||PFB-b.y<TUNE.wallMargin) return true;
+  for(var i=0;i<run.turrets.length;i++)
+    if(Math.hypot(b.x-run.turrets[i].x, b.y-run.turrets[i].y)<TUNE.wallMargin) return true;
+  return false;
+}
+function snapAim(b){                                          /* deviation 2: 22 px corridor */
+  if(TUNE.assist<=0) return;
+  var sp=Math.hypot(b.vx,b.vy)||1, fx=b.vx/sp, fy=b.vy/sp;
+  var best=null, bestPerp=TUNE.assist, i, t, rx, ry, along, perp;
+  for(i=0;i<run.turrets.length;i++){
+    t=run.turrets[i];
+    if(t.id===b.owner) continue;
+    rx=t.x-b.x; ry=t.y-b.y;
+    along=rx*fx+ry*fy;
+    if(along<=0) continue;                                    /* only turrets ahead of the bullet */
+    perp=Math.abs(rx*fy-ry*fx);
+    if(perp<bestPerp){ bestPerp=perp; best=t; }
+  }
+  if(best){
+    var dx=best.x-b.x, dy=best.y-b.y, d=Math.hypot(dx,dy)||1;
+    b.vx=dx/d*TUNE.bulletSpeed; b.vy=dy/d*TUNE.bulletSpeed;
+  }
+}
+
+function trySwap(){
+  if(state!=="PLAY"||!run||run.swapCd>0) return;
+  var b=nearestBullet();
+  if(!b||isIllegal(b)){ blip(110,0.04,0.05); return; }        /* denied: cooldown NOT consumed */
+  var ox=run.px, oy=run.py;
+  run.px=clamp(b.x, PFX+6, PFR-6);
+  run.py=clamp(b.y, PFY+6, PFB-6);
+  b.x=ox; b.y=oy;                                             /* velocity unchanged (systems 3) */
+  snapAim(b);
+  run.slip={ t:3, x0:ox, y0:oy, x1:run.px, y1:run.py };       /* the slip line IS the tutorial */
+  run.swapCd=TUNE.swapCooldown;
+  run.inv=Math.max(run.inv, TUNE.iframes);
+  run.flash=2; run.shake=4;
+  blip(660,0.05,0.06);
+}
+
+function fire(t){
+  var dx=run.px-t.x, dy=run.py-t.y, d=Math.hypot(dx,dy)||1, nx=dx/d, ny=dy/d;
+  run.bullets.push({ x:t.x+nx*TUNE.spawnOffset, y:t.y+ny*TUNE.spawnOffset,
+                     vx:nx*TUNE.bulletSpeed, vy:ny*TUNE.bulletSpeed, owner:t.id });
+}
+
+/* ---- scoring: exactly three sources (systems 6) ---- */
+function addKill(t){
+  run.chain = run.chainT>0 ? run.chain+1 : 1;
+  run.chainT=TUNE.chainWindow;
+  var m=Math.min(run.chain,TUNE.chainCap), pts=TUNE.killScore*m, i, a;
+  run.score+=pts;
+  run.popups.push({ x:t.x, y:t.y-8, t:0.5, txt:String(pts), col:BONE });
+  if(m>1) run.popups.push({ x:t.x, y:t.y+4, t:0.5, txt:"X"+m, col:(m>=3?YEL:BONE) });
+  run.hint=0;                                                 /* first kill ends the hint */
+  for(i=0;i<4;i++){
+    a=Math.PI/4+i*Math.PI/2;
+    run.parts.push({ x:t.x, y:t.y, vx:Math.cos(a)*90, vy:Math.sin(a)*90, t:0.30 });
+  }
+  blip(400+m*160,0.06,0.06);
+  checkExtra();
+}
+function checkExtra(){
+  if(run.extra||run.score<TUNE.extraLifeAt) return;
+  run.extra=true;
+  if(run.lives<4) run.lives++;
+  run.popups.push({ x:PFR-16, y:22, t:0.7, txt:"EXTRA", col:BONE });
+  blip(990,0.12,0.06);
+}
+function nextWave(){
+  run.score+=TUNE.waveBonus*run.wave;
+  run.popups.push({ x:CX, y:CY-24, t:0.9, txt:String(TUNE.waveBonus*run.wave), col:BONE });
+  blip(880,0.12,0.05);
+  spawnWave(run.wave+1);
+  checkExtra();
+}
+
+function die(){
+  run.lives--;
+  run.deadX=run.px; run.deadY=run.py;
+  run.bullets.length=0;                                       /* anti-spawn-kill */
+  run.debris.length=0;
+  for(var i=0;i<8;i++){
+    var a=i*Math.PI/4;
+    run.debris.push({ x:run.deadX+Math.cos(a)*9, y:run.deadY+Math.sin(a)*9 });
+  }
+  run.deathT=TUNE.deathTime;
+  state="DEATH";
+  blip(120,0.22,0.08);
+  if(run.lives<=0&&run.score>hi){                             /* written before the card draws */
+    hi=run.score; saveHi(); run.newHi=true;
+  }
+}
+function respawn(){
+  run.px=CX; run.py=CY; run.inv=1.0;
+  run.bullets.length=0;
+  state="PLAY";
+}
+
+/* ---- effects ---- */
+function updateFx(dt){
+  var i, p;
+  for(i=0;i<run.popups.length;i++){ p=run.popups[i]; p.t-=dt; p.y-=28*dt; }
+  run.popups=run.popups.filter(function(q){ return q.t>0; });
+  for(i=0;i<run.parts.length;i++){ p=run.parts[i]; p.x+=p.vx*dt; p.y+=p.vy*dt; p.t-=dt; }
+  run.parts=run.parts.filter(function(q){ return q.t>0; });
+}
+
+/* ---- fixed 60 Hz update ---- */
+function update(dt){
+  tick++;
+  if(state==="TITLE"||!run) return;
+
+  updateFx(dt);
+  if(run.shake>0) run.shake--;
+  if(run.flash>0) run.flash--;
+  if(run.slip){ run.slip.t--; if(run.slip.t<=0) run.slip=null; }
+
+  if(state==="OVER"){
+    run.overT-=dt;
+    if(run.overT<=0){ state="TITLE"; run=null; }
+    return;
+  }
+  if(state==="DEATH"){
+    run.deathT-=dt;
+    if(run.deathT<=0){
+      if(run.lives>0) respawn();
+      else { state="OVER"; run.overT=TUNE.overTime; }
+    }
+    return;
+  }
+
+  /* --- PLAY --- */
+  run.swapCd=Math.max(0,run.swapCd-dt);
+  run.inv=Math.max(0,run.inv-dt);
+  run.banner=Math.max(0,run.banner-dt);
+  run.hint=Math.max(0,run.hint-dt);
+  if(run.chainT>0){ run.chainT-=dt; if(run.chainT<=0) run.chain=0; }
+
+  /* movement: instant velocity, 8-way normalised (systems 2) */
+  var mx=0, my=0, l;
+  if(down.KeyA||down.ArrowLeft)  mx--;
+  if(down.KeyD||down.ArrowRight) mx++;
+  if(down.KeyW||down.ArrowUp)    my--;
+  if(down.KeyS||down.ArrowDown)  my++;
+  if(mx||my){
+    l=Math.hypot(mx,my);
+    run.px=clamp(run.px+mx/l*TUNE.playerSpeed*dt, PFX+6, PFR-6);
+    run.py=clamp(run.py+my/l*TUNE.playerSpeed*dt, PFY+6, PFB-6);
+  }
+
+  /* turrets: drift tangentially, fire straight at you (never led, never random) */
+  var i, j, t, p, b, keep, hit;
+  for(i=0;i<run.turrets.length;i++){
+    t=run.turrets[i];
+    t.a+=t.drift*dt/110;
+    p=ringPos(t.a); t.x=p.x; t.y=p.y;
+    if(t.oh!==null){ t.oh-=dt; continue; }                    /* overheating: holds fire */
+    t.fireT-=dt;
+    if(t.fireT<=0){
+      if(run.bullets.length<TUNE.maxBullets) fire(t);         /* at the cap: hold fire */
+      t.fireT+=t.interval;
+    }
+  }
+
+  /* OVERHEAT (systems 5): a lone turret can never be hit by its own straight bullet, so
+     a wave reduced to one turret would soft-lock. It stops firing and scuttles for 0. */
+  if(run.turrets.length===1&&run.turrets[0].oh===null) run.turrets[0].oh=TUNE.overheatTime;
+  run.turrets=run.turrets.filter(function(q){ return !(q.oh!==null&&q.oh<=0); });
+
+  /* bullets: die on the wall, kill any turret that is not their owner */
+  keep=[];
+  for(i=0;i<run.bullets.length;i++){
+    b=run.bullets[i];
+    b.x+=b.vx*dt; b.y+=b.vy*dt;
+    if(b.x<PFX||b.x>PFR||b.y<PFY||b.y>PFB) continue;
+    hit=null;
+    for(j=0;j<run.turrets.length;j++){
+      t=run.turrets[j];
+      if(t.id===b.owner) continue;
+      if(Math.hypot(b.x-t.x, b.y-t.y)<BR+TR){ hit=t; break; }
+    }
+    if(hit){
+      run.turrets=run.turrets.filter(function(q){ return q!==hit; });
+      addKill(hit);
+      continue;                                               /* one bullet = one kill */
+    }
+    keep.push(b);
+  }
+  run.bullets=keep;
+
+  if(run.turrets.length===0){ nextWave(); return; }
+
+  /* lethal contact: any hostile thing touching you kills you */
+  if(run.inv<=0){
+    for(i=0;i<run.bullets.length;i++)
+      if(Math.hypot(run.bullets[i].x-run.px, run.bullets[i].y-run.py)<PR+BR){ die(); return; }
+    for(i=0;i<run.turrets.length;i++)
+      if(Math.hypot(run.turrets[i].x-run.px, run.turrets[i].y-run.py)<PR+TR){ die(); return; }
+  }
+}
+
+/* ---- entity art (art 4) ---- */
+var PSPAN=[1,3,5,7,9,11,9,7,5,3,1];
+var TSPAN=[2,4,6,8,10,12,14,16,16];
+var LSPAN=[1,3,5,3,1];
+
+function outline(x,y,r){                      /* stepped box, never ctx.arc */
+  x=Math.round(x); y=Math.round(y);
+  rect(x-r,y-r,2*r+1,1,BONE); rect(x-r,y+r,2*r+1,1,BONE);
+  rect(x-r,y-r,1,2*r+1,BONE); rect(x+r,y-r,1,2*r+1,BONE);
+}
+function drawPlayer(x,y,col){
+  var x0=Math.round(x)-5, y0=Math.round(y)-5, r, w;
+  for(r=0;r<11;r++){ w=PSPAN[r]; rect(x0+((11-w)>>1), y0+r, w, 1, col); }
+}
+function drawTurret(t){
+  var x0=Math.round(t.x)-8, y0=Math.round(t.y)-4, r, w;
+  /* muzzle tick first, so the silhouette stays solid and the tick reads outside it */
+  var dx=run.px-t.x, dy=run.py-t.y, d=Math.hypot(dx,dy)||1;
+  stepLine(t.x+dx/d*9, t.y+dy/d*9, t.x+dx/d*15, t.y+dy/d*15, BONE);
+  for(r=0;r<9;r++){ w=TSPAN[r]; rect(x0+((16-w)>>1), y0+r, w, 1, YEL); }
+  rect(x0+7, y0+6, 2, 2, DEEP);                /* 1 px inner notch, punched out */
+  rect(x0, y0+8, 16, 1, DIM);                  /* base line */
+}
+function drawBullet(b){
+  var sp=Math.hypot(b.vx,b.vy)||1;
+  dot(b.x-b.vx/sp*4, b.y-b.vy/sp*4, DIM);      /* one 1 px trail pixel, 4 px behind */
+  rect(b.x-1, b.y-1, 3, 3, MAG);               /* 3x3, magenta = lethal, always */
+}
+function drawReticle(b,illegal){
+  var x=Math.round(b.x), y=Math.round(b.y), col=illegal?RED:BONE;
+  rect(x-4,y-4,3,1,col); rect(x-4,y-4,1,3,col);   /* four 3 px corner ticks, 1 px thick */
+  rect(x+2,y-4,3,1,col); rect(x+4,y-4,1,3,col);
+  rect(x-4,y+2,3,1,col); rect(x-4,y+2,1,3,col);
+  rect(x+2,y+2,3,1,col); rect(x+4,y+2,1,3,col);
+  if(illegal){ stepLine(x-4,y-4,x+4,y+4,col); stepLine(x-4,y+4,x+4,y-4,col); }
+}
+function drawPart(p){
+  var s=p.t>0.15?2:1;
+  rect(p.x, p.y, s, s, YEL);
+}
+function drawLife(x,y,solid,col){
+  for(var r=0;r<5;r++){
+    var w=LSPAN[r], o=(5-w)>>1;
+    if(solid) rect(x+o, y+r, w, 1, col);
+    else { dot(x+o,y+r,col); dot(x+w-1+o,y+r,col); }
+  }
+}
+function drawLives(){
+  var n=Math.max(TUNE.lives, run.lives), j, x, on, col;
+  for(j=0;j<n;j++){
+    x=PFR-5-(n-1-j)*6;
+    on=j<run.lives;
+    col=on?(run.lives===1?RED:BONE):DIM;
+    drawLife(x, 6, on, col);
+  }
+}
+function drawHud(){
+  text("SCORE "+pad(run.score,6), 8, 3, 2, BONE, "left");
+  if(run.chain>1){
+    var m=Math.min(run.chain,TUNE.chainCap);
+    text("X"+m, 132, 3, 2, (m>=3?YEL:BONE), "left");
+  }
+  text("WAVE "+run.wave, 288, 3, 2, BONE, "right");   /* deviation 6 */
+  drawLives();
+}
+
+/* ---- screens ---- */
+function drawTitle(){
+  rect(PFX,PFY,PFW,PFH,VOID);                          /* the attract screen has no arena */
+  text("HOTSWAP", CX, 40, 3, BONE);
+  text("ARROWS OR WASD  MOVE", CX, 76, 2, BONE);
+  text("SPACE  SWAP PLACES WITH THE", CX, 94, 2, BONE);
+  text("NEAREST BULLET", CX, 106, 2, BONE);
+  text("SPACE  START", CX, 140, 2, BONE);
+  text("HI-SCORE "+pad(hi,5), CX, 160, 2, BONE);
+  text("C 198X SHARPMIND", CX, 210, 2, DIM);
+}
+function drawOver(){
+  text("GAME OVER", CX, 88, 3, RED);
+  text("SCORE "+pad(run.score,6), CX, 120, 2, BONE);
+  text("HI-SCORE "+pad(hi,5), CX, 136, 2, BONE);
+  if(run.newHi) text("NEW HI-SCORE", CX, 152, 2, YEL);
+  text("SPACE  PLAY AGAIN", CX, 180, 2, BONE);
+}
+
+/* ---- frame ---- */
+function draw(){
+  var shake=run&&run.shake>0, sx=0, sy=0, i, tb, col;
+  if(shake){ if(tick%2){ sx=1; sy=0; } else { sx=0; sy=1; } }
+
+  ctx.fillStyle=VOID; ctx.fillRect(0,0,W,H);   /* cleared every frame, never smears */
+  ctx.save();
+  ctx.translate(sx,sy);
+  ctx.drawImage(bg,0,0);
+
+  if(state==="TITLE"||!run){ drawTitle(); ctx.restore(); return; }
+
+  if(state==="OVER"){
+    rect(PFX,PFY,PFW,PFH,VOID);                /* card over a cleared field */
+    drawOver();
+    ctx.restore(); return;
+  }
+
+  /* reticle and slip line sit BENEATH the entities (art 4.4) */
+  if(run.slip) stepLine(run.slip.x0, run.slip.y0, run.slip.x1, run.slip.y1, BONE);
+  tb=nearestBullet();
+  if(tb) drawReticle(tb, isIllegal(tb));
+
+  for(i=0;i<run.bullets.length;i++) drawBullet(run.bullets[i]);
+  for(i=0;i<run.turrets.length;i++) drawTurret(run.turrets[i]);
+  for(i=0;i<run.parts.length;i++) drawPart(run.parts[i]);
+
+  if(state==="DEATH"){
+    outline(run.deadX, run.deadY, 9);          /* held, not flashed */
+    for(i=0;i<run.debris.length;i++) dot(run.debris[i].x, run.debris[i].y, CYAN);
+  } else {
+    col=(run.flash>0)?BONE:CYAN;
+    drawPlayer(run.px, run.py, col);
+    if(run.inv>0) outline(run.px, run.py, 9);
+  }
+
+  for(i=0;i<run.popups.length;i++) text(run.popups[i].txt, run.popups[i].x, run.popups[i].y, 2, run.popups[i].col);
+  drawHud();
+  if(run.banner>0) text("WAVE "+run.wave, CX, 100, 3, BONE);
+  if(run.hint>0)   text("SPACE SWAPS YOU WITH IT", CX, 218, 2, DIM);
+
+  ctx.restore();
+}
+
+/* ---- input (ux 4) ---- */
+function press(){
+  if(state==="TITLE"||state==="OVER"){ startRun(); return; }
+  if(state==="PLAY") trySwap();               /* Space swallowed during DEATH (ux 9.5) */
+}
+window.addEventListener("keydown",function(e){
+  var k=e.code;
+  if(k==="Space"||e.key===" "){
+    e.preventDefault();                       /* never scroll the cabinet */
+    audioInit();
+    if(e.repeat) return;                      /* holding Space must not spam swaps */
+    press(); return;
+  }
+  if(k==="Enter"){ e.preventDefault(); audioInit(); if(!e.repeat) press(); return; }
+  if(k==="KeyM"){ if(!e.repeat) muted=!muted; return; }
+  if(MOVE[k]){ down[k]=true; e.preventDefault(); }
+});
+window.addEventListener("keyup",function(e){
+  if(MOVE[e.code]) down[e.code]=false;
+});
+cvs.addEventListener("pointerdown",function(e){ e.preventDefault(); audioInit(); press(); });
+/* blur drops held movement keys: never drift while the player is in another tab */
+window.addEventListener("blur",function(){ down={}; });
+document.addEventListener("visibilitychange",function(){ if(document.hidden) down={}; });
+
+/* ---- fixed-timestep loop ---- */
+var last=0, acc=0, STEP=1/60;
+function loop(now){
+  requestAnimationFrame(loop);
+  if(!last) last=now;
+  var dt=(now-last)/1000; last=now;
+  if(dt>0.05) dt=0.05;                        /* clamp: no teleport on return */
+  acc+=dt;
+  var n=0;
+  while(acc>=STEP&&n<4){ update(STEP); acc-=STEP; n++; }
+  if(acc>STEP) acc=0;
+  draw();
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
