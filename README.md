@@ -1,5 +1,7 @@
 # Deliverables
 
+Play the collection: https://integral2u.github.io/SharpMindEntertainment/
+
 Published by this SharpMind company.
 
 - [hotswap](deliverables/hotswap/index.html)
