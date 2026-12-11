@@ -1,0 +1,1022 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SLINGSHOT</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#0B0E14;overflow:hidden;}
+  body{display:flex;align-items:center;justify-content:center;}
+  canvas{display:block;outline:none;image-rendering:pixelated;image-rendering:crisp-edges;-ms-interpolation-mode:nearest-neighbor;}
+</style>
+</head>
+<body>
+<canvas id="game" width="320" height="240" tabindex="0"></canvas>
+<script>
+/*
+  SLINGSHOT — one-screen top-down racer.
+  Cycle 2 prototype build. Single self-contained file, no libraries, no assets, no network.
+
+  Specs this build implements:
+    Artifacts/10b4730e543e/unit-ideation/summary.md   §2  locked concept + rules
+    Artifacts/10b4730e543e/unit-design/role-systems.md rev 3 (numeric authority, §13 TUNE)
+    Artifacts/10b4730e543e/unit-design/role-ux.md      screens, HUD geometry, strings
+    Artifacts/10b4730e543e/unit-art/role-art-2d.md     palette, sprites, draw order
+
+  Core loop, literally: throttle tops out BELOW every rival (50 vs 58/61/64 px/s), so you can
+  never win on throttle alone. Sitting inside a rival's rearward WAKE cone raises your speed cap
+  to that rival's speed (you HOLD STATION and charge). SPACE at a full meter slings you past.
+  Leading is slow and cannot recharge, so you must drop back into the next wake before the line.
+*/
+(function () {
+'use strict';
+
+/* =========================================================================
+   TUNE — the one and only tuning block (§13). Nothing numeric lives outside it.
+   ========================================================================= */
+var TUNE = {
+  PLAYER_MAX: 50,              // px/s — cap outside every cone. Slower than EVERY rival.
+  ACCEL: 95,                   // px/s^2
+  BRAKE: 220,                  // px/s^2
+  COAST_DRAG: 60,              // px/s^2
+  STEER_RATE: 165,             // deg/s
+  LAP_LEN: 0,                  // MEASURED at load from the racing-line polyline
+  WAKE_FULL_MS: 1100,          // continuous drafting 0 -> full
+  WAKE_CONE_REACH: [64, 58, 52],   // px behind the rival's tail, lap 1 / 2 / 3
+  WAKE_CONE_HALF_ANGLE: 22,    // deg, rearward from the tail
+  WAKE_DRAIN: 0.35,            // fraction of full per second, outside every cone
+  SLING_PEAK: 155,             // px/s at t=0
+  SLING_MS: 1000,              // linear decay to PLAYER_MAX => 102.5 px of travel
+  SLING_STEER_FRAC: 0.61,      // steering during a sling (100 deg/s)
+  SPIN_MS: 800,                // wall penalty, rotate in place
+  SPIN_IMMUNITY_MS: 500,       // after the spin ends
+  RIVAL_SPEED: [58, 61, 64],   // px/s, per lap — always greater than PLAYER_MAX
+  RIVAL_OFFSETS: [-8, 0, 8],   // constant lateral offset, px
+  GRID_S: [122, 96, 70, 36],   // rivals 1st/2nd/3rd then the player, just past the line
+  POSITION_POINTS: 250,        // new-best rank only
+  LAP_POINTS: 1000,
+  WIN_BONUS: 5000,
+  LAPS: 3
+};
+
+/* ---------- 8 inks, one job each (art §2). No ninth colour, ever. ---------- */
+var C = {
+  VOID:     '#0B0E14',
+  CONCRETE: '#2A303C',
+  KERB:     '#4A5262',
+  BONE:     '#EDEBE0',
+  YOU:      '#5FE0FF',
+  FIELD:    '#FF7A2F',
+  GOLD:     '#FFC63F',
+  REDLINE:  '#D8262C'
+};
+
+/* ---------- 5x7 glyphs, 6 px advance at 1x (art §7 / UX §2) ---------- */
+var FONT = {
+  ' ': ['00000','00000','00000','00000','00000','00000','00000'],
+  'A': ['01110','10001','10001','11111','10001','10001','10001'],
+  'B': ['11110','10001','10001','11110','10001','10001','11110'],
+  'C': ['01110','10001','10000','10000','10000','10001','01110'],
+  'D': ['11110','10001','10001','10001','10001','10001','11110'],
+  'E': ['11111','10000','10000','11110','10000','10000','11111'],
+  'F': ['11111','10000','10000','11110','10000','10000','10000'],
+  'G': ['01110','10001','10000','10111','10001','10001','01110'],
+  'H': ['10001','10001','10001','11111','10001','10001','10001'],
+  'I': ['11111','00100','00100','00100','00100','00100','11111'],
+  'J': ['00111','00010','00010','00010','00010','10010','01100'],
+  'K': ['10001','10010','10100','11000','10100','10010','10001'],
+  'L': ['10000','10000','10000','10000','10000','10000','11111'],
+  'M': ['10001','11011','10101','10001','10001','10001','10001'],
+  'N': ['10001','11001','11001','10101','10011','10011','10001'],
+  'O': ['01110','10001','10001','10001','10001','10001','01110'],
+  'P': ['11110','10001','10001','11110','10000','10000','10000'],
+  'Q': ['01110','10001','10001','10001','10101','10010','01101'],
+  'R': ['11110','10001','10001','11110','10100','10010','10001'],
+  'S': ['01111','10000','10000','01110','00001','00001','11110'],
+  'T': ['11111','00100','00100','00100','00100','00100','00100'],
+  'U': ['10001','10001','10001','10001','10001','10001','01110'],
+  'V': ['10001','10001','10001','10001','10001','01010','00100'],
+  'W': ['10001','10001','10001','10001','10101','11011','10001'],
+  'X': ['10001','10001','01010','00100','01010','10001','10001'],
+  'Y': ['10001','10001','01010','00100','00100','00100','00100'],
+  'Z': ['11111','00001','00010','00100','01000','10000','11111'],
+  '0': ['01110','10001','10011','10101','11001','10001','01110'],
+  '1': ['00100','01100','00100','00100','00100','00100','01110'],
+  '2': ['01110','10001','00001','00010','00100','01000','11111'],
+  '3': ['11111','00010','00100','00010','00001','10001','01110'],
+  '4': ['00010','00110','01010','10010','11111','00010','00010'],
+  '5': ['11111','10000','11110','00001','00001','10001','01110'],
+  '6': ['00110','01000','10000','11110','10001','10001','01110'],
+  '7': ['11111','00001','00010','00100','01000','01000','01000'],
+  '8': ['01110','10001','10001','01110','10001','10001','01110'],
+  '9': ['01110','10001','10001','01111','00001','00010','01100'],
+  '-': ['00000','00000','00000','01110','00000','00000','00000'],
+  '/': ['00001','00010','00010','00100','01000','01000','10000'],
+  '\u00A9': ['01110','10001','10110','10100','10110','10001','01110']
+};
+
+var DEG = Math.PI / 180;
+var ORDINAL = ['1ST', '2ND', '3RD', '4TH'];
+
+/* =========================================================================
+   Canvas, scaling (art §1). 320x240 logical, integer scale only.
+   ========================================================================= */
+var cv = document.getElementById('game');
+var ctx = cv.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+function resize() {
+  var s = Math.floor(Math.min(window.innerWidth / 320, window.innerHeight / 240));
+  if (!isFinite(s) || s < 1) s = 1;
+  cv.style.width = (320 * s) + 'px';
+  cv.style.height = (240 * s) + 'px';
+}
+window.addEventListener('resize', resize);
+resize();
+
+/* =========================================================================
+   Type. Pre-rendered glyph atlas (art §8: never compute glyph pixels per frame).
+   ========================================================================= */
+var glyphCache = {};
+
+function glyph(ch, scale, color) {
+  var key = ch + '|' + scale + '|' + color;
+  var c = glyphCache[key];
+  if (c) return c;
+  var rows = FONT[ch] || FONT[' '];
+  c = document.createElement('canvas');
+  c.width = 5 * scale;
+  c.height = 7 * scale;
+  var g = c.getContext('2d');
+  g.fillStyle = color;
+  for (var r = 0; r < 7; r++) {
+    var row = rows[r];
+    for (var col = 0; col < 5; col++) {
+      if (row.charAt(col) === '1') g.fillRect(col * scale, r * scale, scale, scale);
+    }
+  }
+  glyphCache[key] = c;
+  return c;
+}
+
+// width = chars * advance - scale (no trailing tracking), UX §2
+function textWidth(str, scale) { return str.length * 6 * scale - scale; }
+
+function text(str, x, y, scale, color, align) {
+  var w = textWidth(str, scale);
+  var px = Math.round(x);
+  if (align === 'center') px = Math.round(x - w / 2);
+  else if (align === 'right') px = Math.round(x - w);
+  for (var i = 0; i < str.length; i++) {
+    var ch = str.charAt(i);
+    if (ch !== ' ') ctx.drawImage(glyph(ch, scale, color), px, y);
+    px += 6 * scale;
+  }
+}
+
+function pad5(n) {
+  var s = String(Math.max(0, Math.round(n)));
+  while (s.length < 5) s = '0' + s;
+  return s;
+}
+
+/* =========================================================================
+   Geometry — rounded-rect path builder. Closed loop, sampled for arc length.
+   Authoritative wall rects (systems §4):
+     outer  x 12..308  y 12..228  r 56
+     inner  x  88..232 y 72..168  r 26
+   ========================================================================= */
+function buildPath(x0, y0, x1, y1, r) {
+  var pts = [];
+  var DL = 2;                 // straight sample step, px
+  var DA = 2 * DEG;           // arc sample step
+
+  function straight(ax, ay, bx, by) {
+    var len = Math.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+    var n = Math.max(1, Math.round(len / DL));
+    for (var i = 0; i < n; i++) pts.push({ x: ax + (bx - ax) * i / n, y: ay + (by - ay) * i / n });
+  }
+  function arc(cx, cy, rad, a0, a1) {
+    var n = Math.max(1, Math.round(Math.abs(a1 - a0) / DA));
+    for (var i = 0; i < n; i++) {
+      var a = a0 + (a1 - a0) * i / n;
+      pts.push({ x: cx + rad * Math.cos(a), y: cy + rad * Math.sin(a) });
+    }
+  }
+  // bottom straight -> right-bottom arc -> right straight -> top-right arc ->
+  // top straight -> top-left arc -> left straight -> bottom-left arc (closing).
+  straight(x0 + r, y1, x1 - r, y1);
+  arc(x1 - r, y1 - r, r, Math.PI / 2, 0);
+  straight(x1, y1 - r, x1, y0 + r);
+  arc(x1 - r, y0 + r, r, 0, -Math.PI / 2);
+  straight(x1 - r, y0, x0 + r, y0);
+  arc(x0 + r, y0 + r, r, -Math.PI / 2, -Math.PI);
+  straight(x0, y0 + r, x0, y1 - r);
+  arc(x0 + r, y1 - r, r, Math.PI, Math.PI / 2);
+  return pts;
+}
+
+// Racing line: midway between the walls => x 50..270, y 42..198, r 41 (end radii ~41 px).
+var RAIL = buildPath(50, 42, 270, 198, 41);
+var poly = RAIL.concat([RAIL[0]]);   // closed loop
+var cum = [0];
+(function measure() {
+  var total = 0;
+  for (var i = 1; i < poly.length; i++) {
+    var dx = poly[i].x - poly[i - 1].x, dy = poly[i].y - poly[i - 1].y;
+    total += Math.sqrt(dx * dx + dy * dy);
+    cum.push(total);
+  }
+  TUNE.LAP_LEN = total;   // measured, never typed in
+})();
+
+function posAtS(s) {
+  var L = TUNE.LAP_LEN;
+  s = s % L;
+  if (s < 0) s += L;
+  var lo = 0, hi = cum.length - 1;
+  while (lo < hi - 1) {
+    var mid = (lo + hi) >> 1;
+    if (cum[mid] <= s) lo = mid; else hi = mid;
+  }
+  var a = poly[lo], b = poly[lo + 1];
+  var segLen = cum[lo + 1] - cum[lo];
+  var t = segLen > 0 ? (s - cum[lo]) / segLen : 0;
+  var tx = b.x - a.x, ty = b.y - a.y;
+  var tl = Math.sqrt(tx * tx + ty * ty) || 1;
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, tx: tx / tl, ty: ty / tl };
+}
+
+function nearestS(x, y) {
+  var best = Infinity, bi = 0, i;
+  for (i = 0; i < poly.length - 1; i++) {
+    var dx = poly[i].x - x, dy = poly[i].y - y;
+    var d = dx * dx + dy * dy;
+    if (d < best) { best = d; bi = i; }
+  }
+  var bestS = cum[bi], bestD = best;
+  for (var k = -1; k <= 0; k++) {
+    var i2 = bi + k;
+    if (i2 < 0) i2 = poly.length - 2;
+    var ax = poly[i2].x, ay = poly[i2].y;
+    var ex = poly[i2 + 1].x - ax, ey = poly[i2 + 1].y - ay;
+    var L2 = ex * ex + ey * ey;
+    if (L2 <= 0) continue;
+    var t = ((x - ax) * ex + (y - ay) * ey) / L2;
+    t = Math.max(0, Math.min(1, t));
+    var px = ax + ex * t, py = ay + ey * t;
+    var dd = (px - x) * (px - x) + (py - y) * (py - y);
+    if (dd < bestD) { bestD = dd; bestS = cum[i2] + Math.sqrt(L2) * t; }
+  }
+  return bestS;
+}
+
+/* =========================================================================
+   Rounded-rect rasteriser — integer spans, no ctx.arc, no anti-aliasing,
+   so the frame never contains a ninth colour (art QA 1).
+   ========================================================================= */
+function fillRounded(g, x0, y0, x1, y1, r, color) {
+  g.fillStyle = color;
+  var cy0 = y0 + r, cy1 = y1 - r;
+  for (var y = y0; y <= y1; y++) {
+    var inset = 0;
+    if (y < cy0) {
+      var d0 = cy0 - y;
+      if (d0 <= r) inset = r - Math.round(Math.sqrt(Math.max(0, r * r - d0 * d0)));
+    } else if (y > cy1) {
+      var d1 = y - cy1;
+      if (d1 <= r) inset = r - Math.round(Math.sqrt(Math.max(0, r * r - d1 * d1)));
+    }
+    var lx = x0 + inset, rx = x1 - inset;
+    if (rx >= lx) g.fillRect(lx, y, rx - lx + 1, 1);
+  }
+}
+
+// 1 px (or 2 px) stripe along a closed path, optionally dashed 4 on / 4 off.
+function strokePath(g, path, color, width, dashed) {
+  g.fillStyle = color;
+  var acc = 0;
+  for (var i = 0; i < path.length; i++) {
+    var a = path[i], b = path[(i + 1) % path.length];
+    var dx = b.x - a.x, dy = b.y - a.y;
+    var len = Math.sqrt(dx * dx + dy * dy);
+    var steps = Math.max(1, Math.ceil(len * 2));
+    for (var k = 0; k < steps; k++) {
+      var s = acc + len * (k / steps);
+      if (dashed && (Math.floor(s / 4) % 2) === 1) continue;
+      var px = Math.round(a.x + dx * (k / steps));
+      var py = Math.round(a.y + dy * (k / steps));
+      g.fillRect(px, py, width, width);
+    }
+    acc += len;
+  }
+}
+
+function plotLine(g, x0, y0, x1, y1, color, w) {
+  g.fillStyle = color;
+  var dx = x1 - x0, dy = y1 - y0;
+  var len = Math.sqrt(dx * dx + dy * dy);
+  var steps = Math.max(1, Math.ceil(len * 2));
+  for (var i = 0; i <= steps; i++) {
+    g.fillRect(Math.round(x0 + dx * i / steps), Math.round(y0 + dy * i / steps), w || 1, w || 1);
+  }
+}
+
+/* =========================================================================
+   Static track, pre-rendered twice (lap 1-2, final lap). Art §4 draw order.
+   ========================================================================= */
+var STRIPE_OUT = buildPath(15, 15, 305, 225, 53);
+var STRIPE_IN = buildPath(85, 69, 235, 171, 29);
+
+function renderTrack(finalLap) {
+  var c = document.createElement('canvas');
+  c.width = 320; c.height = 240;
+  var g = c.getContext('2d');
+  g.imageSmoothingEnabled = false;
+
+  // 1. VOID everywhere (page, bezel, infield, off-surface pixels)
+  g.fillStyle = C.VOID;
+  g.fillRect(0, 0, 320, 240);
+
+  // 2. outer wall: 2 px KERB band, drawn inward from the path
+  fillRounded(g, 12, 12, 308, 228, 56, C.KERB);
+  fillRounded(g, 14, 14, 306, 226, 54, C.CONCRETE);
+
+  // 3. inner wall: 2 px KERB band, drawn outward from the path
+  fillRounded(g, 86, 70, 234, 170, 28, C.KERB);
+  fillRounded(g, 88, 72, 232, 168, 26, C.VOID);
+
+  // 4. kerb stripes, 1 px inset from each wall. Lap 3: 2 px REDLINE, 4 on / 4 off
+  //    (shape changes as well as colour — greyscale-safe, art QA 4).
+  if (finalLap) {
+    strokePath(g, STRIPE_OUT, C.REDLINE, 2, true);
+    strokePath(g, STRIPE_IN, C.REDLINE, 2, true);
+  } else {
+    strokePath(g, STRIPE_OUT, C.KERB, 1, false);
+    strokePath(g, STRIPE_IN, C.KERB, 1, false);
+  }
+
+  // 5. start/finish checker at s = 0: 8 cols x 2 rows of 4x4, BONE/VOID, 32 x 8 px
+  var p0 = posAtS(0);
+  var nx0 = -p0.ty, ny0 = p0.tx;
+  for (var i = 0; i < 8; i++) {
+    for (var j = 0; j < 2; j++) {
+      g.fillStyle = ((i + j) % 2) ? C.BONE : C.VOID;
+      var offN = -16 + i * 4 + 2;
+      var offT = j * 4 + 2;
+      var cxp = p0.x + nx0 * offN + p0.tx * offT;
+      var cyp = p0.y + ny0 * offN + p0.ty * offT;
+      g.fillRect(Math.round(cxp) - 2, Math.round(cyp) - 2, 4, 4);
+    }
+  }
+
+  // 6. checkpoint dashes at s = LAP_LEN/2: 7 dashes, 4 on / 4 off, 1 px BONE
+  var cp = posAtS(TUNE.LAP_LEN / 2);
+  var nxc = -cp.ty, nyc = cp.tx;
+  for (var d = 0; d < 7; d++) {
+    var start = -26 + d * 8;
+    var ax = cp.x + nxc * start, ay = cp.y + nyc * start;
+    var bx = cp.x + nxc * (start + 4), by = cp.y + nyc * (start + 4);
+    plotLine(g, ax, ay, bx, by, C.BONE, 1);
+  }
+
+  // 7. infield panel frame — wholly inside the inner wall (min clearance 6.2 px at the corners)
+  g.fillStyle = C.VOID;
+  g.fillRect(100, 84, 120, 72);
+  g.fillStyle = C.KERB;
+  g.fillRect(100, 84, 120, 1); g.fillRect(100, 155, 120, 1);
+  g.fillRect(100, 84, 1, 72);  g.fillRect(219, 84, 1, 72);
+
+  // 8. floodlight poles in the VOID corners
+  var poles = [[24, 24], [296, 24], [24, 216], [296, 216]];
+  for (var p = 0; p < poles.length; p++) {
+    g.fillStyle = C.KERB;
+    g.fillRect(poles[p][0], poles[p][1], 4, 4);
+    g.fillStyle = C.BONE;
+    g.fillRect(poles[p][0] + 1, poles[p][1] + 1, 1, 1);
+  }
+  return c;
+}
+
+var trackNormal = renderTrack(false);
+var trackFinal = renderTrack(true);
+
+/* =========================================================================
+   Car sprites — 8x12 masks, 16 pre-rendered headings each (art §5.1, §5.2).
+   Continuous ctx.rotate would anti-alias, so the atlas is built pixel by pixel.
+   ========================================================================= */
+function playerCells() {
+  var cells = [];
+  var r, c;
+  cells.push({ col: 3, row: 0, color: C.BONE });   // 2 px BONE nose glint
+  cells.push({ col: 4, row: 0, color: C.BONE });
+  for (c = 2; c <= 5; c++) cells.push({ col: c, row: 1, color: C.YOU });
+  for (c = 1; c <= 6; c++) cells.push({ col: c, row: 2, color: C.YOU });
+  for (r = 3; r <= 10; r++) for (c = 0; c <= 7; c++) cells.push({ col: c, row: r, color: C.YOU });
+  for (c = 1; c <= 6; c++) cells.push({ col: c, row: 11, color: C.YOU });
+  return cells;
+}
+
+function rivalCells() {
+  var cells = [];
+  var r, c;
+  for (r = 0; r <= 10; r++) for (c = 0; c <= 7; c++) cells.push({ col: c, row: r, color: C.FIELD });
+  cells.push({ col: 0, row: 10, color: C.VOID });   // 1 px VOID exhaust notches
+  cells.push({ col: 7, row: 10, color: C.VOID });
+  for (c = 1; c <= 6; c++) cells.push({ col: c, row: 11, color: C.FIELD });
+  return cells;
+}
+
+var ATLAS = 28, ATLAS_C = 14;
+
+function buildAtlas(cells, stretch) {
+  var out = [];
+  for (var k = 0; k < 16; k++) {
+    var c = document.createElement('canvas');
+    c.width = ATLAS; c.height = ATLAS;
+    var g = c.getContext('2d');
+    var h = k * (Math.PI / 8);
+    var ch = Math.cos(h), sh = Math.sin(h);
+    for (var i = 0; i < cells.length; i++) {
+      var cell = cells[i];
+      var dx = cell.col + 0.5 - 4;
+      var dy = (cell.row + 0.5 - 6) * (stretch || 1);
+      var X = Math.round(ATLAS_C + (-dx * sh - dy * ch));
+      var Y = Math.round(ATLAS_C + (dx * ch - dy * sh));
+      g.fillStyle = cell.color;
+      g.fillRect(X, Y, 1, 1);
+    }
+    out.push(c);
+  }
+  return out;
+}
+
+var atlasPlayer = buildAtlas(playerCells(), 1);
+var atlasPlayerStretch = buildAtlas(playerCells(), 20 / 12);   // 40 ms sling stretch
+var atlasRival = buildAtlas(rivalCells(), 1);
+
+function drawCar(atlas, x, y, h) {
+  var idx = Math.round(h / (Math.PI / 8)) % 16;
+  if (idx < 0) idx += 16;
+  ctx.drawImage(atlas[idx], Math.round(x) - ATLAS_C, Math.round(y) - ATLAS_C);
+}
+
+/* =========================================================================
+   Game state
+   ========================================================================= */
+var STATE = { TITLE: 0, RACE: 1, RESULT: 2 };
+var state = STATE.TITLE;
+
+var score = 0, hiScore = 0, newRecord = false, won = false;
+var resultT = 0;
+var rivals = [];
+var player = null;
+var banner = null, hint = null, pop = null;
+// SPACE is a STANDING REQUEST (systems §7.2 / UX §5.1). Every key-down is a new press; a press
+// fires the instant WAKE hits 1 and is then consumed. A held key fires once; a second sling needs
+// key-up then key-down. One mechanism, not two — implementing a pre-full buffer as well would fire twice.
+var spacePress = 0, spaceUsed = 0;
+var slingLatch = false;   // strict mode rejects an implicit global; SPACE needs this latch
+var draftingAny = false;
+var particles = [];
+var outOfCone = 0;
+var hintShownCone = false, hintShownStraight = false;
+
+try {
+  var stored = localStorage.getItem('slingshot.hiscore');
+  if (stored) {
+    var n = parseInt(stored, 10);
+    if (isFinite(n) && n >= 0) hiScore = n;
+  }
+} catch (e) { /* a corrupt or absent value must not block the first frame */ }
+
+/* ---------- input (UX §5): preventDefault, standing SPACE request, blur-clear ---------- */
+var keys = { up: false, down: false, left: false, right: false, space: false };
+
+function onKeyDown(e) {
+  var k = e.key;
+  if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight' ||
+      k === ' ' || k === 'Spacebar' || k === 'Space') {
+    e.preventDefault();
+  }
+  if (k === 'ArrowUp') keys.up = true;
+  else if (k === 'ArrowDown') keys.down = true;
+  else if (k === 'ArrowLeft') keys.left = true;
+  else if (k === 'ArrowRight') keys.right = true;
+  else if (k === ' ' || k === 'Spacebar' || k === 'Space') {
+    if (!keys.space) {
+      keys.space = true;
+      if (state === STATE.TITLE) startRace();
+      else if (state === STATE.RESULT && resultT >= 0.5) startRace();
+    }
+  }
+}
+
+function onKeyUp(e) {
+  var k = e.key;
+  if (k === 'ArrowUp') keys.up = false;
+  else if (k === 'ArrowDown') keys.down = false;
+  else if (k === 'ArrowLeft') keys.left = false;
+  else if (k === 'ArrowRight') keys.right = false;
+  else if (k === ' ' || k === 'Spacebar' || k === 'Space') {
+    keys.space = false;
+    slingLatch = false;   // a second sling needs key-up then key-down
+  }
+}
+
+window.addEventListener('keydown', onKeyDown);
+window.addEventListener('keyup', onKeyUp);
+
+function clearKeys() {
+  keys.up = keys.down = keys.left = keys.right = keys.space = false;
+  slingLatch = false;
+}
+window.addEventListener('blur', clearKeys);
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) clearKeys();
+});
+if (cv.focus) { try { cv.focus(); } catch (e) {} }
+
+/* =========================================================================
+   Race setup
+   ========================================================================= */
+function placeRival(r) {
+  var p = posAtS(r.s);
+  var nx = -p.ty, ny = p.tx;
+  r.x = p.x + nx * r.off;
+  r.y = p.y + ny * r.off;
+  r.h = Math.atan2(p.ty, p.tx);
+  r.prog = r.lap * TUNE.LAP_LEN + r.s;
+}
+
+function startRace() {
+  score = 0;
+  newRecord = false;
+  won = false;
+  resultT = 0;
+  banner = null;
+  pop = null;
+  hint = { text: 'SPACE SLINGS AT FULL WAKE', color: C.BONE, t: 8, kind: 'space' };
+  hintShownCone = false;
+  hintShownStraight = false;
+  outOfCone = 0;
+  slingLatch = keys.space;   // a SPACE already held from the previous state never auto-fires
+  particles = [];
+  draftingAny = false;
+
+  rivals = [];
+  for (var i = 0; i < 3; i++) {
+    var r = { s: TUNE.GRID_S[i], lap: 1, off: TUNE.RIVAL_OFFSETS[i], x: 0, y: 0, h: 0, prog: 0 };
+    placeRival(r);
+    rivals.push(r);
+  }
+
+  var g = posAtS(TUNE.GRID_S[3]);
+  player = {
+    x: g.x, y: g.y,
+    h: Math.atan2(g.ty, g.tx),
+    speed: TUNE.PLAYER_MAX,     // rolling start, already inside 3rd's cone
+    s: TUNE.GRID_S[3],
+    lap: 1,
+    checkpoint: false,
+    bestRank: 4,
+    wake: 0,
+    slinging: false,
+    slingT: 0,
+    spin: 0,
+    spinH: 0,
+    immune: 0,
+    stretchT: 0,
+    rank: 4
+  };
+
+  state = STATE.RACE;
+}
+
+/* =========================================================================
+   Collision — walls are the only solid thing (systems §8). Cars pass through.
+   ========================================================================= */
+function offTrack(x, y, h) {
+  var ch = Math.cos(h), sh = Math.sin(h);
+  var lateral = [-4, 0, 4], fwd = [6, 0, -6];
+  for (var i = 0; i < 3; i++) {
+    for (var j = 0; j < 3; j++) {
+      if (i === 1 && j === 1) continue;
+      var a = lateral[i], b = fwd[j];
+      var px = x - sh * a + ch * b;
+      var py = y + ch * a + sh * b;
+      if (!insideRounded(px, py, 14, 14, 306, 226, 54)) return true;  // outer wall
+      if (insideRounded(px, py, 86, 70, 234, 170, 28)) return true;   // inner wall
+    }
+  }
+  return false;
+}
+
+function insideRounded(x, y, x0, y0, x1, y1, r) {
+  var cx = Math.min(Math.max(x, x0 + r), x1 - r);
+  var cy = Math.min(Math.max(y, y0 + r), y1 - r);
+  var dx = x - cx, dy = y - cy;
+  return dx * dx + dy * dy <= r * r;
+}
+
+/* =========================================================================
+   Wake cone test (systems §6). Geometric only — no speed condition.
+   ========================================================================= */
+function coneDepth(r) {
+  var dx = player.x - r.x, dy = player.y - r.y;
+  var fx = Math.cos(r.h), fy = Math.sin(r.h);
+  var behind = -(dx * fx + dy * fy) - 6;              // reversed from the rival's tail
+  var lapIdx = Math.min(r.lap, TUNE.LAPS) - 1;
+  var reach = TUNE.WAKE_CONE_REACH[lapIdx];
+  if (behind < 0 || behind > reach) return -1;
+  var lat = Math.abs(-dx * fy + dy * fx);
+  if (lat > behind * Math.tan(TUNE.WAKE_CONE_HALF_ANGLE * DEG)) return -1;
+  return behind;
+}
+
+/* =========================================================================
+   Scoring / lap logic
+   ========================================================================= */
+function currentRank() {
+  var prog = player.lap * TUNE.LAP_LEN + player.s;
+  var rank = 1;
+  for (var i = 0; i < rivals.length; i++) if (rivals[i].prog > prog) rank++;
+  return rank;
+}
+
+function addPop(label) {
+  pop = { text: label, t: 0.6, x: player.x, y: player.y };
+}
+
+function setBanner(txt, color, dur, next) {
+  banner = { text: txt, color: color, t: dur, next: next || null };
+}
+
+function onLineCross() {
+  score += TUNE.LAP_POINTS;
+  addPop('+1000');
+  if (player.lap >= TUNE.LAPS) {
+    finishRace();
+    return;
+  }
+  player.lap++;
+  if (player.lap === TUNE.LAPS) {
+    // LAP 3/3 outranks FINAL LAP (UX §3.3 priority), so it plays first, then hands over.
+    setBanner('LAP ' + player.lap + '/' + TUNE.LAPS, C.BONE, 1.0,
+              { text: 'FINAL LAP', color: C.REDLINE, t: 1.5, next: null });
+  } else {
+    setBanner('LAP ' + player.lap + '/' + TUNE.LAPS, C.BONE, 1.0);
+  }
+}
+
+function finishRace() {
+  var rank = currentRank();
+  player.rank = rank;
+  won = (rank === 1);
+  if (won) score += TUNE.WIN_BONUS;
+  if (score > hiScore) {
+    hiScore = score;
+    newRecord = true;
+    try { localStorage.setItem('slingshot.hiscore', String(hiScore)); } catch (e) {}
+  }
+  state = STATE.RESULT;
+  resultT = 0;
+  banner = null;
+  hint = null;
+  pop = null;
+}
+
+function fireSling() {
+  player.slinging = true;
+  player.slingT = 0;
+  player.speed = TUNE.SLING_PEAK;
+  player.wake = 0;
+  player.stretchT = 0.040;
+  slingLatch = true;                       // once per press
+  if (hint && hint.kind === 'space') hint = null;
+}
+
+function spawnParticles(x, y) {
+  particles = [];
+  for (var i = 0; i < 8; i++) {
+    var a = (i / 8) * Math.PI * 2;
+    particles.push({ x: x, y: y, vx: Math.cos(a) * 80, vy: Math.sin(a) * 80, t: 0.30 });
+  }
+}
+
+/* =========================================================================
+   Fixed-step update. Determinism matters: rivals + ranking must be reproducible.
+   ========================================================================= */
+function update(dt) {
+  if (player && player.stretchT > 0) player.stretchT -= dt;
+  for (var i = particles.length - 1; i >= 0; i--) {
+    var pt = particles[i];
+    pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.t -= dt;
+    if (pt.t <= 0) particles.splice(i, 1);
+  }
+
+  if (state === STATE.RESULT) { resultT += dt; return; }
+  if (state !== STATE.RACE) return;
+
+  if (banner) { banner.t -= dt; if (banner.t <= 0) banner = banner.next ? banner.next : null; }
+  if (hint) { hint.t -= dt; if (hint.t <= 0) hint = null; }
+  if (pop) { pop.t -= dt; if (pop.t <= 0) pop = null; }
+
+  // ---- rivals: on rails, fixed per-lap speed, constant lateral offset ----
+  for (var ri = 0; ri < rivals.length; ri++) {
+    var rv = rivals[ri];
+    var ri_lap = Math.min(rv.lap, TUNE.LAPS) - 1;
+    rv.s += TUNE.RIVAL_SPEED[ri_lap] * dt;
+    if (rv.s >= TUNE.LAP_LEN) { rv.s -= TUNE.LAP_LEN; rv.lap++; }
+    placeRival(rv);
+  }
+
+  // ---- spin / immunity timers ----
+  if (player.spin > 0) {
+    player.spin -= dt;
+    player.spinH += dt * (2 * Math.PI * 2) / (TUNE.SPIN_MS / 1000);  // 2 turns in 800 ms
+    if (player.spin <= 0) {
+      player.spin = 0;
+      player.h = player.spinH;
+      player.speed = TUNE.PLAYER_MAX * 0.25;
+      player.immune = TUNE.SPIN_IMMUNITY_MS / 1000;
+    }
+  }
+  if (player.immune > 0) player.immune -= dt;
+
+  // ---- WAKE: which rival (nearest) contains the player? ----
+  var drafted = -1, bestDepth = Infinity;
+  for (var ci = 0; ci < rivals.length; ci++) {
+    var d = coneDepth(rivals[ci]);
+    if (d >= 0 && d < bestDepth) { bestDepth = d; drafted = ci; }
+  }
+  draftingAny = (drafted >= 0);
+
+  var cap = TUNE.PLAYER_MAX;
+  if (player.spin <= 0) {
+    if (drafted >= 0) {
+      var dv = rivals[drafted];
+      cap = TUNE.RIVAL_SPEED[Math.min(dv.lap, TUNE.LAPS) - 1];   // drafting HOLDS STATION
+      if (player.wake < 1) {
+        player.wake = Math.min(1, player.wake + dt / (TUNE.WAKE_FULL_MS / 1000));
+      }
+      outOfCone = 0;
+    } else {
+      // At a full meter the charge holds (systems §6); a partial meter bleeds away.
+      if (player.wake < 1) player.wake = Math.max(0, player.wake - dt * TUNE.WAKE_DRAIN);
+      outOfCone += dt;
+    }
+  }
+
+  // ---- SPACE is a standing request: the first step where WAKE = 1 fires it ----
+  if (keys.space && !slingLatch && player.wake >= 1 && player.spin <= 0 && !player.slinging) {
+    fireSling();
+  }
+
+  // ---- speed, steering, movement ----
+  if (player.spin <= 0) {
+    if (player.slinging) {
+      player.slingT += dt;
+      var f = player.slingT / (TUNE.SLING_MS / 1000);
+      if (f >= 1) {
+        player.slinging = false;
+        player.speed = TUNE.PLAYER_MAX;
+      } else {
+        player.speed = TUNE.SLING_PEAK + (TUNE.PLAYER_MAX - TUNE.SLING_PEAK) * f;
+      }
+    } else {
+      if (keys.up) player.speed = Math.min(cap, player.speed + TUNE.ACCEL * dt);
+      else player.speed = Math.max(0, player.speed - TUNE.COAST_DRAG * dt);
+      if (keys.down) player.speed = Math.max(0, player.speed - TUNE.BRAKE * dt);
+      if (player.speed > cap) player.speed = cap;
+    }
+
+    var turn = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+    var rate = TUNE.STEER_RATE * DEG * (player.slinging ? TUNE.SLING_STEER_FRAC : 1);
+    player.h += turn * rate * dt;
+
+    var nx = player.x + Math.cos(player.h) * player.speed * dt;
+    var ny = player.y + Math.sin(player.h) * player.speed * dt;
+
+    if (offTrack(nx, ny, player.h)) {
+      if (player.immune <= 0) {
+        player.spin = TUNE.SPIN_MS / 1000;
+        player.spinH = player.h;
+        player.speed = 0;
+        player.slinging = false;
+        player.slingT = 0;
+        spawnParticles(player.x, player.y);
+      }
+      // while immune the car is simply blocked, never allowed through the wall
+    } else {
+      player.x = nx;
+      player.y = ny;
+    }
+  }
+
+  if (state !== STATE.RACE) return;   // a spin never ends the race, but be safe
+
+  // ---- progress, checkpoint, line ----
+  var sNow = nearestS(player.x, player.y);
+  var prevS = player.s;
+  player.s = sNow;
+
+  if (prevS < TUNE.LAP_LEN * 0.5 && sNow >= TUNE.LAP_LEN * 0.5) player.checkpoint = true;
+
+  if (prevS > TUNE.LAP_LEN * 0.75 && sNow < TUNE.LAP_LEN * 0.25) {
+    // forward line crossing: pays only with the checkpoint banked
+    if (player.checkpoint) {
+      player.checkpoint = false;
+      onLineCross();
+      if (state !== STATE.RACE) return;
+    } else {
+      player.checkpoint = false;
+    }
+  } else if (prevS < TUNE.LAP_LEN * 0.25 && sNow > TUNE.LAP_LEN * 0.75) {
+    // reverse crossing: no credit, and it costs the lap it was trying to steal
+    if (player.lap > 1) player.lap--;
+    player.checkpoint = false;
+  }
+
+  // ---- rank + position credit (new-best rank only, so it cannot be farmed) ----
+  var rank = currentRank();
+  player.rank = rank;
+  if (rank < player.bestRank) {
+    player.bestRank = rank;
+    score += TUNE.POSITION_POINTS;
+    addPop('+' + TUNE.POSITION_POINTS);
+  }
+
+  // ---- two triggered hints, once per run ----
+  if (!hintShownCone && outOfCone > 3) {
+    hint = { text: 'GET BEHIND A CAR', color: C.BONE, t: 2.5, kind: 'cone' };
+    hintShownCone = true;
+  }
+  if (!hintShownStraight && player.wake >= 1) {
+    var ts = posAtS(sNow);
+    var onStraight = Math.abs(ts.tx) > 0.95 || Math.abs(ts.ty) > 0.95;
+    if (!onStraight) {
+      hint = { text: 'SLING ON THE STRAIGHT', color: C.BONE, t: 1.5, kind: 'straight' };
+      hintShownStraight = true;
+    }
+  }
+}
+
+/* =========================================================================
+   Draw
+   ========================================================================= */
+function drawChevrons(r) {
+  var lapIdx = Math.min(r.lap, TUNE.LAPS) - 1;
+  var reach = TUNE.WAKE_CONE_REACH[lapIdx];
+  var fx = Math.cos(r.h), fy = Math.sin(r.h);
+  var nx = -fy, ny = fx;
+  var tailX = r.x - fx * 6, tailY = r.y - fy * 6;
+  ctx.fillStyle = draftingAny ? C.GOLD : C.KERB;   // GOLD only ever BENEATH a car
+  var fr = [0.25, 0.55, 0.85];
+  for (var j = 0; j < 3; j++) {
+    var dd = reach * fr[j];
+    var ax = tailX - fx * dd, ay = tailY - fy * dd;
+    for (var k = 1; k <= 12; k++) {
+      var bx = ax - fx * k, by = ay - fy * k;
+      var off = k / 3;                               // 1 px lateral per 3 px rearward (18.4 deg)
+      ctx.fillRect(Math.round(bx + nx * off), Math.round(by + ny * off), 1, 1);
+      ctx.fillRect(Math.round(bx - nx * off), Math.round(by - ny * off), 1, 1);
+    }
+  }
+}
+
+function steppedRing(cx, cy, r, color) {
+  ctx.fillStyle = color;
+  var X = Math.round(cx), Y = Math.round(cy);
+  for (var y = -r; y <= r; y++) {
+    var w = Math.round(Math.sqrt(Math.max(0, r * r - y * y)));
+    ctx.fillRect(X - w, Y + y, 1, 1);
+    ctx.fillRect(X + w, Y + y, 1, 1);
+  }
+}
+
+function drawGauge() {
+  var gx = 104, gy = 88, gw = 112, gh = 18;
+  ctx.fillStyle = C.VOID;
+  ctx.fillRect(gx + 1, gy + 1, gw - 2, gh - 2);
+
+  var full = player.wake >= 1;
+  var fillW = Math.round((gw - 2) * Math.min(1, player.wake));
+  if (fillW > 0) {
+    ctx.fillStyle = C.GOLD;
+    ctx.fillRect(gx + 1, gy + 1, fillW, gh - 2);
+  }
+
+  // Steady GOLD frame while charging or full — never a blink (art QA / D4).
+  ctx.fillStyle = (full || draftingAny) ? C.GOLD : C.KERB;
+  ctx.fillRect(gx, gy, gw, 1);
+  ctx.fillRect(gx, gy + gh - 1, gw, 1);
+  ctx.fillRect(gx, gy, 1, gh);
+  ctx.fillRect(gx + gw - 1, gy, 1, gh);
+
+  if (full) {
+    // the word is the telegraph: punched out of the bar, largest type on the play screen
+    text('SLING', gx + gw / 2, gy + 2, 2, C.VOID, 'center');
+  }
+}
+
+function drawRace() {
+  var finalLap = (player.lap >= TUNE.LAPS);
+  ctx.drawImage(finalLap ? trackFinal : trackNormal, 0, 0);
+
+  var i;
+  for (i = 0; i < rivals.length; i++) drawChevrons(rivals[i]);
+  for (i = 0; i < rivals.length; i++) drawCar(atlasRival, rivals[i].x, rivals[i].y, rivals[i].h);
+
+  var drawH = player.h;
+  if (player.spin > 0) drawH = player.spinH;
+  drawCar(player.stretchT > 0 ? atlasPlayerStretch : atlasPlayer, player.x, player.y, drawH);
+
+  if (player.spin > 0) {
+    steppedRing(player.x, player.y, 6, C.REDLINE);
+    steppedRing(player.x, player.y, 9, C.REDLINE);
+    steppedRing(player.x, player.y, 12, C.REDLINE);
+  }
+  ctx.fillStyle = C.REDLINE;
+  for (i = 0; i < particles.length; i++) {
+    ctx.fillRect(Math.round(particles[i].x), Math.round(particles[i].y), 2, 2);
+  }
+
+  drawGauge();
+  text(ORDINAL[player.rank - 1], 104, 110, 2, C.BONE, 'left');
+  text(player.lap + '/' + TUNE.LAPS, 216, 110, 2, C.BONE, 'right');
+
+  // ---- message row (y 230..239, 1x type) ----
+  if (banner) {
+    text(banner.text, 160, 231, 1, banner.color, 'center');
+  } else if (hint) {
+    text(hint.text, 160, 231, 1, hint.color, 'center');
+  } else {
+    text('SCORE ' + pad5(score), 6, 231, 1, C.BONE, 'left');
+    text('HI-SCORE ' + pad5(hiScore), 314, 231, 1, C.BONE, 'right');
+  }
+
+  // ---- score pop: 1x, 8 px rise over 0.6 s, clamped inside the track band ----
+  if (pop) {
+    var rise = Math.round((1 - pop.t / 0.6) * 8);
+    var px = Math.max(8, Math.min(304, Math.round(pop.x)));
+    var py = Math.max(16, Math.min(222, Math.round(pop.y) - 12 - rise));
+    text(pop.text, px, py, 1, C.BONE, 'center');
+  }
+}
+
+function drawTitle() {
+  ctx.fillStyle = C.VOID;
+  ctx.fillRect(0, 0, 320, 240);
+  text('SLINGSHOT', 160, 40, 3, C.YOU, 'center');
+  text('THROTTLE IS TOO SLOW', 160, 76, 2, C.BONE, 'center');
+  text('DRAFT A RIVAL TO CHARGE', 160, 94, 2, C.BONE, 'center');
+  text('SPACE SLINGS AT FULL WAKE', 160, 112, 2, C.BONE, 'center');
+  text('ARROWS DRIVE - DOWN BRAKES', 160, 134, 2, C.BONE, 'center');
+  text('PRESS SPACE', 160, 158, 3, C.BONE, 'center');
+  text('HI-SCORE ' + pad5(hiScore), 160, 188, 2, C.BONE, 'center');
+  text('\u00A9 198X SHARPMIND', 160, 210, 1, C.KERB, 'center');
+}
+
+function drawResult() {
+  ctx.fillStyle = C.VOID;
+  ctx.fillRect(0, 0, 320, 240);
+  // fixed y rhythm, one text per y, nothing below y 200 (cycle-1 D1 fix)
+  text(won ? '1ST AT THE LINE' : 'GAME OVER', 160, 60, 3, won ? C.BONE : C.REDLINE, 'center');
+  text('SCORE ' + pad5(score), 160, 96, 2, C.BONE, 'center');
+  text('HI-SCORE ' + pad5(hiScore), 160, 114, 2, C.BONE, 'center');
+  if (newRecord) text('NEW HI-SCORE', 160, 132, 2, C.GOLD, 'center');
+  text('PRESS SPACE', 160, 160, 3, C.BONE, 'center');
+}
+
+function draw() {
+  ctx.imageSmoothingEnabled = false;
+  if (state === STATE.TITLE) drawTitle();
+  else if (state === STATE.RACE) drawRace();
+  else drawResult();
+}
+
+/* =========================================================================
+   Fixed-step loop, accumulated at 1/120 s (systems §13). Never dt-scaled physics.
+   ========================================================================= */
+var STEP = 1 / 120;
+var lastT = 0, acc = 0;
+
+function loop(t) {
+  if (!lastT) lastT = t;
+  var dt = (t - lastT) / 1000;
+  lastT = t;
+  if (dt > 0.25) dt = 0.25;       // tab-switch catch-up guard
+  acc += dt;
+  var guard = 0;
+  while (acc >= STEP && guard++ < 600) { update(STEP); acc -= STEP; }
+  draw();
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
