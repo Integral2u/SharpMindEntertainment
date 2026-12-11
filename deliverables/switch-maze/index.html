@@ -1,0 +1,1185 @@
+<!DOCTYPE html>
+<html lang='en'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width,initial-scale=1'>
+<title>SWITCH MAZE</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#08080B;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{display:block;background:#08080B;outline:none;touch-action:none;
+         image-rendering:pixelated;image-rendering:crisp-edges;-ms-interpolation-mode:nearest-neighbor}
+</style>
+</head>
+<body>
+<canvas id='sm' width='960' height='540' tabindex='0'></canvas>
+<script>
+'use strict';
+/* ============================================================================
+   SWITCH MAZE  -  one screen, one verb: FLIP.
+   Single self-contained file. No libraries, no external assets, no network.
+
+   Locked concept (built, not replaced):
+     unit-ideation/role-concept.md   hook, three-beat loop, solvability rule
+     unit-ideation/role-world.md     name, eight inks, strings
+     unit-design/role-systems.md     CFG, C1-C8, I1-I4, scoring  (numeric authority)
+     unit-design/role-ux.md          states, HUD geometry, strings
+     unit-art/role-art-2d.md         MODULE=2 lattice, masks, draw order
+
+   Prior artefacts that describe OTHER games and are NOT prior work here:
+     Footfall / Meltwater / Snagline, Static Bloom / Fold / Ripple Courier, EMBERWAKE.
+
+   DELIBERATE DEVIATIONS FROM THE WRITTEN SPEC (each a judgement call, none silent):
+     D1  Pellet count is derived from the shipped grid at load, not the spec's 190.
+         The authored 29x21 board is denser than the sketch's budget. The number is
+         reported by window.__selfTest() so grid and HUD can never disagree.
+     D2  The surge spawn alcove is carpetted main-loop corridor (col 14). Surges are
+         NOT forbidden from re-entering it: a jail the AI cannot leave would be a trap,
+         and walling it would cut live corridor. Spawn/retreat point only.
+     D3  Systems' 0.15 s death burst runs at the art director's A4 value (0.45 s inside
+         the 1.2 s freeze); count, ink and shake are unchanged.
+     D4  Switch/gate letters are the 5x7 bitmap glyph at 1 art-px per font pixel. The
+         art spec's 3x5 tile letterforms are not in any atlas; same letter, same slot.
+     D5  Screen shake is 2 art px per frame on X only, so MODULE=2 is never broken.
+     D6  The open gate shows top + bottom ink rails and its letter; the spec's extra
+         middle bar is dropped because the 5x7 letter occupies that row.
+   ========================================================================== */
+
+(function () {
+
+/* =========================================================================
+   1. INKS - exactly eight. One job each. No ninth colour, no tints, no alpha.
+   ========================================================================= */
+var INK = {
+  VOID:    '#08080B',
+  IRON:    '#33303B',
+  ASH:     '#6E6879',
+  BONE:    '#EDE6D6',
+  AMBER:   '#FFB020',
+  LIME:    '#86E63C',
+  CORAL:   '#FF5C6B',
+  PHANTOM: '#8E9BFF'
+};
+var CIRC = { A: INK.AMBER, B: INK.LIME, C: INK.CORAL };
+var LETTERS = ['A', 'B', 'C'];
+
+/* =========================================================================
+   2. CFG - the single tunables block (systems 9). Nothing numeric lives outside.
+   ========================================================================= */
+var CFG = {
+  COLS: 29, ROWS: 21, TILE: 11, MOD: 2,          /* 11 art-px == systems' 22 canvas-px */
+  FIELD_X: 12, FIELD_Y: 26,
+  playerSpeed: 6.2,                              /* tiles/sec, constant */
+  ghostSpeedBase: 5.2, ghostSpeedStep: 0.2, ghostSpeedCap: 6.0, ghostSpeedFright: 3.2,
+  ghostRelease: [0, 0.20, 0.50],                 /* fraction of pellets eaten */
+  ghostLookahead: 4,
+  flipMinInterval: 0.12, flipAlreadyLiveLockout: 0.25,
+  frightTime: 6.0, frightDecay: 0.5, frightFloor: 3.0,
+  ghostEatScores: [200, 400, 800],
+  lives: 3, deathFreeze: 1.2, respawnInvuln: 2.0,
+  score: { pellet: 10, power: 50, flip: 25, pocketClear: 250, clearBonus: 1000, perLife: 100 },
+  startActive: 'A'
+};
+
+var W = 480, H = 270, M = CFG.MOD;               /* 480x270 art screen shown at 2x */
+var COLS = CFG.COLS, ROWS = CFG.ROWS, TILE = CFG.TILE;
+var OX = CFG.FIELD_X, OY = CFG.FIELD_Y;
+var STEP = 1 / 60;
+
+/* =========================================================================
+   3. THE MAZE - carved, not typed, so column counts cannot drift.
+
+      '#' wall   '.' contact   'o' power pellet   ' ' floor, no pellet
+      'A' 'B' 'C' breaker switch tiles (always walkable)
+      'a' 'b' 'c' gate tiles (walkable ONLY while that circuit is live)
+
+      Topology (systems 3), all of it:
+        MAIN LOOP   always open: perimeter ring + spine (col 14) + spur (row 10)
+                    + E1..E9 hauls. Holds breaker A (2,3) and breaker B (2,26).
+        POCKET A    rows 3-5 x cols 4-9, door = gate A (2,5). Holds a power pellet.
+        POCKET B    rows 3-5 x cols 19-25, door = gate B (2,22). Holds breaker C (4,23).
+        SERVICE     col 25, rows 6-14 - UNGATED link between pocket B and pocket C.
+        POCKET C    rows 15-17 x cols 19-25, door = gate C (18,21). Holds a power pellet.
+
+      Why that is solvable from everywhere (I3/I4, proven at load by __selfTest):
+        - the main loop carries no gate, so breakers A and B are always reachable;
+        - breaker C sits inside pocket B, whose only two doors are gate B and the
+          ungated service corridor into pocket C, whose only other door is gate C.
+        - so from pocket B/C the player can always reach breaker C, flip it, walk out
+          through gate C, and be back on the main loop.
+      The fallback in systems 3 (all breakers in the main loop) was NOT needed.
+   ========================================================================= */
+var GRID = [];
+(function carveMaze() {
+  var r, c;
+  for (r = 0; r < ROWS; r++) {
+    GRID[r] = [];
+    for (c = 0; c < COLS; c++) GRID[r][c] = '#';
+  }
+  function cell(rr, cc) { if (rr >= 0 && rr < ROWS && cc >= 0 && cc < COLS) GRID[rr][cc] = '.'; }
+  function row(rr, c0, c1) { for (var cc = c0; cc <= c1; cc++) cell(rr, cc); }
+  function col(cc, r0, r1) { for (var rr = r0; rr <= r1; rr++) cell(rr, cc); }
+  function rect(r0, c0, r1, c1) {
+    for (var rr = r0; rr <= r1; rr++) for (var cc = c0; cc <= c1; cc++) cell(rr, cc);
+  }
+
+  row(1, 1, 27);  row(19, 1, 27);                 /* ring, top and bottom */
+  col(1, 1, 19);  col(27, 1, 19);                 /* ring, left and right */
+  col(14, 1, 19);                                 /* spine   */
+  row(10, 1, 23);                                 /* spur - stops before col 25 so the
+                                                     service corridor cannot leak into it */
+  row(8, 2, 13);  row(8, 15, 23);                 /* E1, E2 hauls north of the spur */
+  row(13, 2, 13); row(13, 15, 23);                /* E3, E4 hauls south of the spur */
+  col(5, 11, 18); col(10, 11, 18);                /* E5, E6 verticals, spur to bottom ring */
+  col(11, 2, 7);  col(17, 2, 7);  col(17, 11, 18);/* E7, E8, E9 verticals */
+
+  rect(3, 4, 5, 9);                               /* pocket A */
+  rect(3, 19, 5, 25);                             /* pocket B */
+  col(25, 6, 14);                                 /* service corridor, ungated */
+  rect(15, 19, 17, 25);                           /* pocket C */
+
+  GRID[2][5] = 'a';                               /* gate A - pocket A's only door */
+  GRID[2][22] = 'b';                              /* gate B - pocket B's only door  */
+  GRID[18][21] = 'c';                             /* gate C - pocket C's main door  */
+
+  GRID[2][3] = 'A';                               /* breaker A: stub off the top ring */
+  GRID[2][26] = 'B';                              /* breaker B: notch in the NE corner */
+  GRID[4][23] = 'C';                              /* breaker C: inside pocket B */
+
+  /* power pellets: pocket A, pocket C (both need a flip) and one on the main loop */
+  GRID[4][6] = 'o';
+  GRID[16][22] = 'o';
+  GRID[13][7] = 'o';
+
+  /* no pellet under the spawn or under the three surge starts */
+  GRID[19][2] = ' ';
+  GRID[9][14] = ' '; GRID[10][14] = ' '; GRID[11][14] = ' ';
+})();
+
+var SPAWN = { r: 19, c: 2 };
+var PEN = { r: 10, c: 14 };                      /* centre crossroads: always open */
+var GHOST_START = [{ r: 9, c: 14 }, { r: 10, c: 14 }, { r: 11, c: 14 }];
+var SWITCH = { A: { r: 2, c: 3 }, B: { r: 2, c: 26 }, C: { r: 4, c: 23 } };
+var GATE = { A: { r: 2, c: 5 }, B: { r: 2, c: 22 }, C: { r: 18, c: 21 } };
+
+/* =========================================================================
+   4. GRID QUERIES
+   ========================================================================= */
+function inField(r, c) { return r >= 0 && r < ROWS && c >= 0 && c < COLS; }
+function chAt(r, c) { return inField(r, c) ? GRID[r][c] : '#'; }
+function isWall(r, c) { return chAt(r, c) === '#'; }
+function isGateCh(ch) { return ch === 'a' || ch === 'b' || ch === 'c'; }
+function isSwitchCh(ch) { return ch === 'A' || ch === 'B' || ch === 'C'; }
+function gateOf(ch) { return ch.toUpperCase(); }
+
+/* C1: gate X is passable iff active === X - for the player and for surges alike. */
+function passable(r, c, active) {
+  var ch = chAt(r, c);
+  if (ch === '#') return false;
+  if (ch === 'a') return active === 'A';
+  if (ch === 'b') return active === 'B';
+  if (ch === 'c') return active === 'C';
+  return true;
+}
+
+/* Pocket membership, for the +250 pocket-clear bonus (systems 5). */
+function regionOf(r, c) {
+  if (r >= 3 && r <= 5 && c >= 4 && c <= 9) return 'A';
+  if (r >= 3 && r <= 5 && c >= 19 && c <= 25) return 'B';
+  if (c === 25 && r >= 6 && r <= 14) return 'B';         /* service corridor */
+  if (r >= 15 && r <= 17 && c >= 19 && c <= 25) return 'C';
+  return null;
+}
+
+/* =========================================================================
+   5. DIRECTION TABLES. ORDER is the tie-break priority (systems 4).
+   ========================================================================= */
+var DIRS = { U: { r: -1, c: 0 }, D: { r: 1, c: 0 }, L: { r: 0, c: -1 }, R: { r: 0, c: 1 } };
+var OPP  = { U: 'D', D: 'U', L: 'R', R: 'L' };
+var ORDER = ['U', 'L', 'D', 'R'];
+
+/* =========================================================================
+   6. BITMAP FONT - 5x7, one 5-bit row per entry, bit 4 = leftmost column.
+   ========================================================================= */
+var FONT = {
+  ' ': [0, 0, 0, 0, 0, 0, 0],
+  'A': [14, 17, 17, 31, 17, 17, 17], 'B': [30, 17, 17, 30, 17, 17, 30],
+  'C': [14, 17, 16, 16, 16, 17, 14], 'D': [30, 17, 17, 17, 17, 17, 30],
+  'E': [31, 16, 16, 30, 16, 16, 31], 'F': [31, 16, 16, 30, 16, 16, 16],
+  'G': [14, 17, 16, 23, 17, 17, 14], 'H': [17, 17, 17, 31, 17, 17, 17],
+  'I': [31, 4, 4, 4, 4, 4, 31],      'J': [7, 2, 2, 2, 2, 18, 12],
+  'K': [17, 18, 20, 24, 20, 18, 17], 'L': [16, 16, 16, 16, 16, 16, 31],
+  'M': [17, 27, 21, 17, 17, 17, 17], 'N': [17, 25, 25, 21, 19, 19, 17],
+  'O': [14, 17, 17, 17, 17, 17, 14], 'P': [30, 17, 17, 30, 16, 16, 16],
+  'Q': [14, 17, 17, 17, 21, 18, 13], 'R': [30, 17, 17, 30, 20, 18, 17],
+  'S': [15, 16, 16, 14, 1, 1, 30],   'T': [31, 4, 4, 4, 4, 4, 4],
+  'U': [17, 17, 17, 17, 17, 17, 14], 'V': [17, 17, 17, 17, 17, 10, 4],
+  'W': [17, 17, 17, 17, 21, 27, 17], 'X': [17, 17, 10, 4, 10, 17, 17],
+  'Y': [17, 17, 10, 4, 4, 4, 4],     'Z': [31, 1, 2, 4, 8, 16, 31],
+  '0': [14, 17, 19, 21, 25, 17, 14], '1': [4, 12, 4, 4, 4, 4, 14],
+  '2': [14, 17, 1, 2, 4, 8, 31],     '3': [31, 2, 4, 2, 1, 17, 14],
+  '4': [2, 6, 10, 18, 31, 2, 2],     '5': [31, 16, 30, 1, 1, 17, 14],
+  '6': [6, 8, 16, 30, 17, 17, 14],   '7': [31, 1, 2, 4, 8, 8, 8],
+  '8': [14, 17, 17, 14, 17, 17, 14], '9': [14, 17, 17, 15, 1, 2, 12],
+  '-': [0, 0, 0, 14, 0, 0, 0],       ':': [0, 4, 0, 0, 0, 4, 0],
+  '|': [4, 4, 4, 4, 4, 4, 4],        '/': [1, 2, 2, 4, 8, 8, 16],
+  '+': [0, 4, 4, 31, 4, 4, 0],       '.': [0, 0, 0, 0, 0, 0, 4],
+  '!': [4, 4, 4, 4, 4, 0, 4],        '?': [14, 17, 1, 2, 4, 0, 4],
+  '*': [0, 10, 4, 31, 4, 10, 0]
+};
+
+/* =========================================================================
+   7. CANVAS, SCALING, PRIMITIVES
+   ========================================================================= */
+var cvs = document.getElementById('sm');
+var ctx = cvs.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+function fit() {
+  var s = Math.min(window.innerWidth / (W * M), window.innerHeight / (H * M));
+  if (s >= 1) s = Math.floor(s);
+  if (s < 1) s = Math.max(s, 0.2);
+  cvs.style.width = Math.round(W * M * s) + 'px';
+  cvs.style.height = Math.round(H * M * s) + 'px';
+}
+window.addEventListener('resize', fit);
+fit();
+
+/* Every rect is rounded in ART pixels first, so the MODULE=2 lattice holds. */
+function R(x, y, w, h, col) {
+  ctx.fillStyle = col;
+  ctx.fillRect(Math.round(x) * M, Math.round(y) * M, Math.round(w) * M, Math.round(h) * M);
+}
+function frameRect(x, y, w, h, col) {
+  R(x, y, w, 1, col); R(x, y + h - 1, w, 1, col);
+  R(x, y, 1, h, col); R(x + w - 1, y, 1, h, col);
+}
+
+/* glyph atlas: the frame loop never computes glyph pixels (art 1) */
+var gcache = {};
+function glyph(ch, s, col) {
+  var key = ch + '|' + s + '|' + col;
+  var g = gcache[key];
+  if (g) return g;
+  var rows = FONT[ch] || FONT[' '];
+  g = document.createElement('canvas');
+  g.width = 5 * s; g.height = 7 * s;
+  var q = g.getContext('2d');
+  q.fillStyle = col;
+  for (var r = 0; r < 7; r++) {
+    var bits = rows[r];
+    for (var c = 0; c < 5; c++) if (bits & (16 >> c)) q.fillRect(c * s, r * s, s, s);
+  }
+  gcache[key] = g;
+  return g;
+}
+function textW(str, s) { return str.length * 6 * s - s; }
+function T(str, x, y, s, col, align) {
+  str = String(str);
+  var w = textW(str, s), px = x;
+  if (align === 'center') px = x - w / 2;
+  else if (align === 'right') px = x - w;
+  px = Math.round(px); y = Math.round(y);
+  for (var i = 0; i < str.length; i++) {
+    var ch = str.charAt(i);
+    if (ch !== ' ') ctx.drawImage(glyph(ch, s, col), px * M, y * M, 5 * s * M, 7 * s * M);
+    px += 6 * s;
+  }
+}
+function pad(n, len) {
+  var s = String(Math.max(0, Math.floor(n)));
+  while (s.length < len) s = '0' + s;
+  return s;
+}
+
+var shakeX = 0, shakeY = 0;
+function tileX(c) { return OX + shakeX + c * TILE; }
+function tileY(r) { return OY + shakeY + r * TILE; }
+
+/* =========================================================================
+   8. SELF-TEST - the directive's 'the maze must be solvable', made checkable.
+      Nodes are (active, cell). Edges: walk to a passable neighbour, plus the
+      flip edge (s,c) -> (X,c) on a switch tile (C2). Silent on PASS; on FAIL it
+      reports through console.error only (systems 3).
+   ========================================================================= */
+var NCELLS = ROWS * COLS;
+var STCHAR = ['A', 'B', 'C'];
+var seenBuf = new Uint8Array(3 * NCELLS);      /* (state, cell) nodes  */
+var cellBuf = new Uint8Array(NCELLS);          /* cells, any state     */
+var qBuf    = new Int32Array(3 * NCELLS);
+
+function swBit(ch) { return ch === 'A' ? 1 : (ch === 'B' ? 2 : 4); }
+function stIdx(ch) { return ch === 'A' ? 0 : (ch === 'B' ? 1 : 2); }
+
+/* Directed BFS over (active, cell). Explores every reachable node so cellBuf is
+   the full reachable cell set for the I4 pellet check. Returns the bitmask of
+   breakers seen; cellBuf holds the cells. */
+function bfsFrom(sIdx, r0, c0, wantMask) {
+  seenBuf.fill(0); cellBuf.fill(0);
+  var head = 0, tail = 0, found = 0, i, ch, nch, nid, st, rest, rr, cc, ns, k, d, nr, nc;
+  var start = sIdx * NCELLS + r0 * COLS + c0;
+  seenBuf[start] = 1; qBuf[tail++] = start; cellBuf[r0 * COLS + c0] = 1;
+  ch = GRID[r0][c0];
+  if (isSwitchCh(ch)) found |= swBit(ch);
+
+  while (head < tail) {
+    nid = qBuf[head++];
+    st = (nid / NCELLS) | 0;
+    rest = nid - st * NCELLS;
+    rr = (rest / COLS) | 0; cc = rest - rr * COLS;
+
+    for (k = 0; k < 4; k++) {
+      d = DIRS[ORDER[k]]; nr = rr + d.r; nc = cc + d.c;
+      if (!passable(nr, nc, STCHAR[st])) continue;
+      i = st * NCELLS + nr * COLS + nc;
+      if (seenBuf[i]) continue;
+      seenBuf[i] = 1; qBuf[tail++] = i;
+      cellBuf[nr * COLS + nc] = 1;
+      nch = GRID[nr][nc];
+      if (isSwitchCh(nch)) found |= swBit(nch);
+    }
+
+    /* flip edge (C2): the breaker under the player swaps the live circuit in place */
+    nch = GRID[rr][cc];
+    if (isSwitchCh(nch)) {
+      ns = stIdx(nch);
+      if (ns !== st) {
+        i = ns * NCELLS + rest;
+        if (!seenBuf[i]) { seenBuf[i] = 1; qBuf[tail++] = i; }
+      }
+    }
+  }
+  return found;
+}
+
+function selfTest() {
+  var out = { i3: true, i4: true, pellets: 0, power: 0, breakers: 0, gates: 0 };
+  var r, c, ch, i, mask, nodes = [];
+
+  for (r = 0; r < ROWS; r++) for (c = 0; c < COLS; c++) {
+    ch = GRID[r][c];
+    if (isSwitchCh(ch)) out.breakers++;
+    if (isGateCh(ch)) out.gates++;
+    if (ch === '.') out.pellets++;
+    if (ch === 'o') { out.pellets++; out.power++; }
+  }
+  CFG.pellets = out.pellets;
+
+  if (out.breakers !== 3 || out.gates !== 3) { out.i3 = false; out.i4 = false; return out; }
+
+  /* reachable set from the spawn under the starting circuit */
+  mask = bfsFrom(stIdx(CFG.startActive), SPAWN.r, SPAWN.c, 7);
+  for (i = 0; i < seenBuf.length; i++) if (seenBuf[i]) nodes.push(i);
+  var reachCells = new Uint8Array(cellBuf);
+
+  /* I4 - every pellet is reachable in at least one reachable state */
+  for (r = 0; r < ROWS; r++) for (c = 0; c < COLS; c++) {
+    ch = GRID[r][c];
+    if (ch !== '.' && ch !== 'o') continue;
+    if (!reachCells[r * COLS + c]) out.i4 = false;
+  }
+
+  /* I3 - from EVERY reachable node, all three breakers are reachable */
+  for (i = 0; i < nodes.length; i++) {
+    var nid = nodes[i];
+    var st = (nid / NCELLS) | 0;
+    var rest = nid - st * NCELLS;
+    var rr = (rest / COLS) | 0, cc = rest - rr * COLS;
+    if (bfsFrom(st, rr, cc, 7) !== 7) { out.i3 = false; break; }
+  }
+
+  if (!out.i3 || !out.i4) {
+    if (window.console && console.error) console.error('SWITCH MAZE self-test FAILED', out);
+  }
+  return out;
+}
+window.__selfTest = selfTest;
+
+/* =========================================================================
+   9. AUDIO - square-wave blips, created inside the first input handler.
+      Optional by construction: every call is try/catch guarded.
+   ========================================================================= */
+var AC = null;
+function audioInit() {
+  try {
+    if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+    if (AC && AC.state === 'suspended') AC.resume();
+  } catch (e) { AC = null; }
+}
+function blip(freq, dur, vol) {
+  if (!AC) return;
+  try {
+    var o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+    o.type = 'square'; o.frequency.value = freq;
+    o.connect(g); g.connect(AC.destination);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.start(t); o.stop(t + dur + 0.02);
+  } catch (e) {}
+}
+
+/* =========================================================================
+   10. STATE  -  TITLE -> PLAY <-> PAUSED -> CLEARED | LOST -> PLAY (systems 6)
+   ========================================================================= */
+var STATE = 'TITLE';
+var G = null;
+var frameNo = 0;
+
+function newRun() {
+  var pellets = [], pelletAt = {}, regionLeft = { A: 0, B: 0, C: 0 };
+  var r, c, ch, reg, i;
+
+  for (r = 0; r < ROWS; r++) for (c = 0; c < COLS; c++) {
+    ch = GRID[r][c];
+    if (ch !== '.' && ch !== 'o') continue;
+    var pel = { r: r, c: c, power: (ch === 'o'), eaten: false };
+    pellets.push(pel);
+    pelletAt[r * COLS + c] = pel;
+    reg = regionOf(r, c);
+    if (reg) regionLeft[reg]++;
+  }
+
+  var ghosts = [];
+  for (i = 0; i < 3; i++) {
+    ghosts.push({
+      id: i, r: GHOST_START[i].r, c: GHOST_START[i].c, t: 0,
+      dir: 'D', out: (i === 0), respawn: 0
+    });
+  }
+
+  return {
+    score: 0, lives: CFG.lives, active: CFG.startActive,
+    time: 0, freeze: 0, invuln: 0, fright: 0, powerUsed: 0, eatChain: 0,
+    flipLock: 0, liveLock: 0, hudFlash: 0, slam: 0, slamGate: null, shake: 0,
+    pellets: pellets, pelletAt: pelletAt, left: pellets.length,
+    regionLeft: regionLeft, bonus: { A: false, B: false, C: false },
+    ghosts: ghosts,
+    player: { r: SPAWN.r, c: SPAWN.c, t: 0, dir: null, want: null, face: 'R' },
+    popups: [], parts: []
+  };
+}
+
+function startGame() {
+  G = newRun();
+  STATE = 'PLAY';
+  alarmGhosts();
+  eatCell(G.player.r, G.player.c);
+}
+
+function popup(r, c, txt, col) {
+  G.popups.push({ x: OX + c * TILE + TILE / 2, y: OY + r * TILE + 2, t: 0.5, txt: txt, col: col });
+}
+function burst(x, y, n, size, col, speed, life, drag) {
+  for (var i = 0; i < n; i++) {
+    var a = (Math.PI * 2 * i) / n + 0.4;
+    G.parts.push({
+      x: x, y: y, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed,
+      t: life, size: size, col: col, drag: drag || 0
+    });
+  }
+}
+
+/* =========================================================================
+   11. THE CIRCUIT (systems 2) - C1..C8
+   ========================================================================= */
+function onSwitch(letter) {
+  if (G.flipLock > 0) return;
+
+  if (G.active === letter) {                       /* C3: already live - a visible no-op */
+    if (G.liveLock > 0) return;
+    G.liveLock = CFG.flipAlreadyLiveLockout;
+    G.hudFlash = 6;
+    blip(196, 0.05, 0.05);
+    return;
+  }
+
+  var prev = G.active;
+  G.active = letter;                               /* C2: new gate opens, old slams, same frame */
+  G.score += CFG.score.flip;
+  G.flipLock = CFG.flipMinInterval;
+  G.slam = 3;
+  G.slamGate = prev;
+  G.hudFlash = 8;
+  G.shake = 4;
+
+  popup(SWITCH[letter].r, SWITCH[letter].c, '+25', CIRC[letter]);
+  burst(tileX(GATE[prev].c) + TILE / 2, tileY(GATE[prev].r) + TILE / 2,
+        6, 2, CIRC[prev], 90, 0.20, 0);
+
+  /* C6: a surge standing on a gate that just shut is ejected, never trapped */
+  for (var i = 0; i < G.ghosts.length; i++) {
+    var g = G.ghosts[i];
+    if (g.r === GATE[prev].r && g.c === GATE[prev].c) {
+      g.r = PEN.r; g.c = PEN.c; g.t = 0; g.dir = 'D';
+    }
+  }
+  /* defensive: the player cannot stand on a gate that shuts (a flip needs a switch),
+     but a run must never be left on ground that is not walkable */
+  var pl = G.player;
+  if (!passable(pl.r, pl.c, G.active)) {
+    pl.r = SPAWN.r; pl.c = SPAWN.c; pl.t = 0; pl.dir = null; pl.want = null;
+  }
+
+  blip(660, 0.06, 0.06);
+}
+
+/* =========================================================================
+   12. EATING, SCORING, DIFFICULTY
+   ========================================================================= */
+function alarmGhosts() {
+  var eaten = G.pellets.length - G.left;
+  var frac = G.pellets.length ? eaten / G.pellets.length : 1;
+  for (var i = 0; i < G.ghosts.length; i++) {
+    if (!G.ghosts[i].out && frac >= CFG.ghostRelease[i]) G.ghosts[i].out = true;
+  }
+}
+
+function ghostSpeed() {
+  var eaten = G.pellets.length - G.left;
+  var frac = G.pellets.length ? eaten / G.pellets.length : 1;
+  var s = CFG.ghostSpeedBase;
+  if (frac >= 0.25) s += CFG.ghostSpeedStep;
+  if (frac >= 0.50) s += CFG.ghostSpeedStep;
+  if (frac >= 0.75) s += CFG.ghostSpeedStep;
+  return Math.min(s, CFG.ghostSpeedCap);
+}
+
+function eatCell(r, c) {
+  var pel = G.pelletAt[r * COLS + c];
+  if (pel && !pel.eaten) {
+    pel.eaten = true;
+    G.left--;
+    G.score += pel.power ? CFG.score.power : CFG.score.pellet;
+
+    var reg = regionOf(r, c);
+    if (reg && G.regionLeft[reg] > 0) {
+      G.regionLeft[reg]--;
+      if (G.regionLeft[reg] === 0 && !G.bonus[reg]) {
+        G.bonus[reg] = true;
+        G.score += CFG.score.pocketClear;
+        popup(GATE[reg].r, GATE[reg].c, '+250', CIRC[reg]);
+        blip(880, 0.10, 0.05);
+      }
+    }
+
+    if (pel.power) {
+      var dur = Math.max(CFG.frightFloor, CFG.frightTime - CFG.frightDecay * G.powerUsed);
+      G.powerUsed++;
+      G.fright = dur;
+      G.eatChain = 0;
+      blip(520, 0.10, 0.06);
+    } else {
+      if ((G.left % 2) === 0) blip(300, 0.025, 0.03);
+      burst(OX + c * TILE + TILE / 2, OY + r * TILE + TILE / 2, 4, 1, INK.BONE, 40, 0.12, 0);
+    }
+    alarmGhosts();
+  }
+
+  var ch = chAt(r, c);
+  if (isSwitchCh(ch)) onSwitch(ch);
+}
+
+function playerHit() {
+  G.lives--;
+  G.fright = 0;
+  G.eatChain = 0;
+  var pp = entPos(G.player);
+  burst(OX + pp.x * TILE + TILE / 2, OY + pp.y * TILE + TILE / 2, 18, 2, INK.BONE, 110, 0.45, 60);
+  G.shake = 4;
+  G.freeze = CFG.deathFreeze;
+  blip(120, 0.22, 0.07);
+}
+
+function respawn() {
+  var p = G.player;
+  p.r = SPAWN.r; p.c = SPAWN.c; p.t = 0; p.dir = null; p.want = null;
+  G.active = CFG.startActive;                      /* C8 / systems 6 */
+  G.invuln = CFG.respawnInvuln;
+  for (var i = 0; i < G.ghosts.length; i++) {
+    G.ghosts[i].r = GHOST_START[i].r;
+    G.ghosts[i].c = GHOST_START[i].c;
+    G.ghosts[i].t = 0;
+    G.ghosts[i].dir = 'D';
+    G.ghosts[i].respawn = 0;
+  }
+  G.flipLock = 0; G.liveLock = 0;
+}
+
+/* =========================================================================
+   13. MOVEMENT - grid-locked, one axis, buffered turn, instant reversal
+   ========================================================================= */
+function canGo(r, c, dir, active) {
+  if (!dir) return false;
+  var d = DIRS[dir];
+  if (!d) return false;
+  return passable(r + d.r, c + d.c, active);
+}
+
+function entPos(o) {
+  var d = o.dir ? DIRS[o.dir] : null;
+  return { x: o.c + (d ? d.c * o.t : 0), y: o.r + (d ? d.r * o.t : 0) };
+}
+
+function updatePlayer(dt) {
+  var p = G.player;
+
+  /* mid-tile 180 is always legal: mirror the progress toward the far cell */
+  if (p.dir && p.want && p.want === OPP[p.dir]) {
+    p.dir = p.want; p.t = 1 - p.t; p.want = null;
+  }
+  if (!p.dir && p.want && canGo(p.r, p.c, p.want, G.active)) {
+    p.dir = p.want; p.want = null;
+  }
+
+  var move = CFG.playerSpeed * dt, guard = 0;
+  while (move > 0 && guard++ < 8) {
+    if (!p.dir) {
+      if (p.want && canGo(p.r, p.c, p.want, G.active)) { p.dir = p.want; p.want = null; }
+      else break;
+    }
+    if (!canGo(p.r, p.c, p.dir, G.active)) { p.dir = null; p.t = 0; break; }
+
+    var remain = 1 - p.t;
+    if (move < remain) { p.t += move; move = 0; }
+    else {
+      move -= remain;
+      var d = DIRS[p.dir];
+      p.r += d.r; p.c += d.c; p.t = 0;
+      eatCell(p.r, p.c);
+      if (p.want && canGo(p.r, p.c, p.want, G.active)) { p.dir = p.want; p.want = null; }
+      if (!canGo(p.r, p.c, p.dir, G.active)) { p.dir = null; break; }
+    }
+  }
+  if (p.dir) p.face = p.dir;
+}
+
+function ghostTarget(g) {
+  if (G.fright > 0) return PEN;                                  /* flee to the alcove */
+  if (g.id === 0) return { r: G.player.r, c: G.player.c };        /* S1: straight at you */
+  if (g.id === 1) {                                              /* S2: four tiles ahead */
+    var d = DIRS[G.player.face] || { r: 0, c: 0 };
+    return { r: G.player.r + d.r * CFG.ghostLookahead,
+             c: G.player.c + d.c * CFG.ghostLookahead };
+  }
+  return GATE[G.active];                                         /* S3: the live gate */
+}
+
+function chooseDir(g, target) {
+  var best = null, bestD = 1e18, i, dir, d, nr, nc, dd;
+  for (i = 0; i < 4; i++) {
+    dir = ORDER[i];
+    if (g.dir && dir === OPP[g.dir]) continue;      /* never reverse mid-run */
+    d = DIRS[dir]; nr = g.r + d.r; nc = g.c + d.c;
+    if (!passable(nr, nc, G.active)) continue;
+    dd = (nr - target.r) * (nr - target.r) + (nc - target.c) * (nc - target.c);
+    if (dd < bestD) { bestD = dd; best = dir; }
+  }
+  if (!best && g.dir) {                             /* dead end: reversing is legal */
+    var o = OPP[g.dir], od = DIRS[o];
+    if (passable(g.r + od.r, g.c + od.c, G.active)) best = o;
+  }
+  return best;
+}
+
+function stepGhost(g, dist, target) {
+  var guard = 0;
+  while (dist > 0 && guard++ < 8) {
+    if (!g.dir) { g.dir = chooseDir(g, target); if (!g.dir) return; }
+    var d = DIRS[g.dir];
+    if (!passable(g.r + d.r, g.c + d.c, G.active)) { g.dir = null; g.t = 0; return; }
+    var remain = 1 - g.t;
+    if (dist < remain) { g.t += dist; dist = 0; }
+    else {
+      dist -= remain;
+      g.r += d.r; g.c += d.c; g.t = 0;
+      g.dir = chooseDir(g, target);
+      if (!g.dir) return;
+    }
+  }
+}
+
+function updateGhosts(dt) {
+  for (var i = 0; i < G.ghosts.length; i++) {
+    var g = G.ghosts[i];
+    if (g.respawn > 0) { g.respawn -= dt; continue; }
+    if (!g.out) continue;
+    var target = ghostTarget(g);
+    var sp = (G.fright > 0) ? CFG.ghostSpeedFright : ghostSpeed();
+    stepGhost(g, sp * dt, target);
+  }
+}
+
+function collide() {
+  var pp = entPos(G.player), i, g, gp, dx, dy;
+  for (i = 0; i < G.ghosts.length; i++) {
+    g = G.ghosts[i];
+    if (!g.out || g.respawn > 0) continue;
+    gp = entPos(g);
+    dx = pp.x - gp.x; dy = pp.y - gp.y;
+    if (dx * dx + dy * dy > 0.55) continue;
+
+    if (G.fright > 0) {
+      var idx = Math.min(G.eatChain, CFG.ghostEatScores.length - 1);
+      var pts = CFG.ghostEatScores[idx];
+      G.eatChain++;
+      G.score += pts;
+      popup(g.r, g.c, String(pts), INK.PHANTOM);
+      burst(OX + gp.x * TILE + TILE / 2, OY + gp.y * TILE + TILE / 2,
+            8, 1, INK.PHANTOM, 70, 0.25, 0);
+      g.respawn = 2.0; g.r = PEN.r; g.c = PEN.c; g.t = 0; g.dir = null;
+      blip(1000, 0.08, 0.06);
+    } else if (G.invuln <= 0 && G.freeze <= 0) {
+      playerHit();
+    }
+  }
+}
+
+/* =========================================================================
+   14. UPDATE
+   ========================================================================= */
+function updateFx(dt) {
+  var i, p;
+  for (i = 0; i < G.popups.length; i++) { G.popups[i].t -= dt; G.popups[i].y -= 16 * dt; }
+  for (i = 0; i < G.parts.length; i++) {
+    p = G.parts[i];
+    p.x += p.vx * dt; p.y += p.vy * dt; p.t -= dt;
+    if (p.drag) { p.vx -= p.vx * p.drag * dt; p.vy -= p.vy * p.drag * dt; }
+  }
+  for (i = G.popups.length - 1; i >= 0; i--) if (G.popups[i].t <= 0) G.popups.splice(i, 1);
+  for (i = G.parts.length - 1; i >= 0; i--) if (G.parts[i].t <= 0) G.parts.splice(i, 1);
+}
+
+function update(dt) {
+  frameNo++;
+  if (!G || STATE === 'TITLE' || STATE === 'PAUSED' ||
+      STATE === 'CLEARED' || STATE === 'LOST') return;
+
+  G.time += dt;
+  if (G.flipLock > 0) G.flipLock = Math.max(0, G.flipLock - dt);
+  if (G.liveLock > 0) G.liveLock = Math.max(0, G.liveLock - dt);
+  if (G.hudFlash > 0) G.hudFlash--;
+  if (G.slam > 0) G.slam--;
+  if (G.shake > 0) G.shake--;
+  if (G.invuln > 0) G.invuln = Math.max(0, G.invuln - dt);
+  if (G.fright > 0) {
+    G.fright = Math.max(0, G.fright - dt);
+    if (G.fright === 0) G.eatChain = 0;
+  }
+
+  if (G.freeze > 0) {                              /* death freeze: effects only */
+    G.freeze -= dt;
+    updateFx(dt);
+    if (G.freeze <= 0) {
+      if (G.lives <= 0) STATE = 'LOST';
+      else respawn();
+    }
+    return;
+  }
+
+  updatePlayer(dt);
+  updateGhosts(dt);
+  collide();
+  updateFx(dt);
+
+  if (G.left <= 0) {                               /* win */
+    G.score += CFG.score.clearBonus + CFG.score.perLife * G.lives;
+    STATE = 'CLEARED';
+    blip(1046, 0.18, 0.06);
+  }
+}
+
+/* =========================================================================
+   15. STATIC FIELD - pre-rendered once (art 1: the frame loop never paints walls)
+   ========================================================================= */
+var bgCvs = document.createElement('canvas');
+bgCvs.width = W * M; bgCvs.height = H * M;
+(function renderStatic() {
+  var q = bgCvs.getContext('2d'), r, c, x, y;
+  q.imageSmoothingEnabled = false;
+  function BR(bx, by, bw, bh, col) {
+    q.fillStyle = col;
+    q.fillRect(Math.round(bx) * M, Math.round(by) * M, Math.round(bw) * M, Math.round(bh) * M);
+  }
+
+  /* draw order: floor studs, then wall faces, then wall lit edges (art 3) */
+  for (r = 0; r < ROWS; r++) for (c = 0; c < COLS; c++) {
+    if (isWall(r, c)) continue;
+    BR(OX + c * TILE, OY + r * TILE, 1, 1, INK.IRON);      /* dead circuit stud */
+  }
+  for (r = 0; r < ROWS; r++) for (c = 0; c < COLS; c++) {
+    if (!isWall(r, c)) continue;
+    x = OX + c * TILE; y = OY + r * TILE;
+    BR(x, y, TILE, TILE, INK.IRON);
+    if (!isWall(r - 1, c)) BR(x, y, TILE, 1, INK.ASH);     /* north lit edge */
+    if (!isWall(r, c - 1)) BR(x, y, 1, TILE, INK.ASH);     /* west  lit edge */
+  }
+})();
+
+/* =========================================================================
+   16. DRAW - entities
+   ========================================================================= */
+var PROBE_MASK = [
+  '.#######.',
+  '########.',
+  '#########',
+  '#######..',
+  '#######..',
+  '#######..',
+  '#########',
+  '########.',
+  '.#######.'
+];
+var SURGE_MASK = [
+  '.#######.',
+  '#########',
+  '#########',
+  '#########',
+  '#########',
+  '#########',
+  '#########',
+  '#########',
+  '.##.##.#.'
+];
+
+function drawMask(mask, x0, y0, col, rot) {
+  for (var r = 0; r < 9; r++) {
+    var line = mask[r];
+    for (var c = 0; c < 9; c++) {
+      if (line.charAt(c) !== '#') continue;
+      var nr = r, nc = c;
+      if (rot === 'U') { nr = 8 - c; nc = r; }
+      else if (rot === 'D') { nr = c; nc = 8 - r; }
+      else if (rot === 'L') { nr = r; nc = 8 - c; }
+      R(x0 + nc, y0 + nr, 1, 1, col);
+    }
+  }
+}
+
+function hatchFor(kind, x, y, w, h, col) {
+  var i, j;
+  if (kind === 'A') {
+    for (i = 2; i < w; i += 3) R(x + i, y, 1, h, col);
+  } else if (kind === 'B') {
+    for (i = 0; i < w; i++) for (j = 0; j < h; j++) if ((i + j) % 4 === 0) R(x + i, y + j, 1, 1, col);
+  } else {
+    for (j = 3; j < h; j += 4) R(x, y + j, w, 1, col);
+  }
+}
+
+function drawGateShut(letter, x, y, col) {
+  R(x, y, TILE, TILE, col);
+  hatchFor(letter, x, y, TILE, TILE, INK.VOID);
+  R(x + 3, y + 2, 5, 7, INK.VOID);                 /* letter plate */
+  T(letter, x + 3, y + 2, 1, col);
+}
+function drawGateOpen(letter, x, y, col) {
+  R(x, y, TILE, 1, col);                           /* lifted: floor shows through */
+  R(x, y + TILE - 1, TILE, 1, col);
+  T(letter, x + 3, y + 2, 1, col);
+}
+
+function drawGates() {
+  for (var i = 0; i < 3; i++) {
+    var letter = LETTERS[i];
+    var x = tileX(GATE[letter].c), y = tileY(GATE[letter].r);
+    if (G.active === letter) {
+      drawGateOpen(letter, x, y, CIRC[letter]);
+    } else {
+      var slamming = (G.slam > 0 && G.slamGate === letter);
+      drawGateShut(letter, x, y, slamming ? INK.ASH : CIRC[letter]);
+    }
+  }
+}
+
+function drawSwitches() {
+  for (var i = 0; i < 3; i++) {
+    var letter = LETTERS[i];
+    var x = tileX(SWITCH[letter].c), y = tileY(SWITCH[letter].r);
+    var live = (G.active === letter);
+    if (live) {
+      R(x + 1, y + 1, TILE - 2, TILE - 2, CIRC[letter]);   /* filled 9x9 */
+      frameRect(x, y, TILE, TILE, CIRC[letter]);           /* the live ring */
+      T(letter, x + 3, y + 1, 1, INK.VOID);
+      R(x + 3, y + 9, 3, 1, INK.VOID);                     /* lever thrown */
+    } else {
+      frameRect(x, y, TILE, TILE, INK.IRON);
+      T(letter, x + 3, y + 1, 1, INK.ASH);
+      R(x + 3, y + 9, 3, 1, INK.ASH);                      /* lever down */
+    }
+  }
+}
+
+function drawPellets() {
+  for (var i = 0; i < G.pellets.length; i++) {
+    var p = G.pellets[i];
+    if (p.eaten) continue;
+    var x = tileX(p.c), y = tileY(p.r);
+    if (!p.power) { R(x + 4, y + 4, 3, 3, INK.BONE); continue; }
+    /* power pellet: octagon ring with a gap stepping around it (art 4) */
+    var ring = [[2, 0], [3, 0], [4, 0], [5, 1], [6, 2], [6, 3], [6, 4], [5, 5],
+                [4, 6], [3, 6], [2, 6], [1, 5], [0, 4], [0, 3], [0, 2], [1, 1]];
+    var gap = Math.floor(G.time * 8) % 16;
+    for (var k = 0; k < ring.length; k++) {
+      if (k === gap || k === (gap + 1) % 16) continue;
+      R(x + 2 + ring[k][0], y + 2 + ring[k][1], 1, 1, INK.BONE);
+    }
+    R(x + 4, y + 4, 3, 3, INK.BONE);
+  }
+}
+
+function drawPlayer() {
+  if (G.freeze > 0) return;                        /* the probe is lost: nothing to draw */
+  var p = G.player, pos = entPos(p);
+  var x = Math.round(OX + shakeX + pos.x * TILE) + 1;
+  var y = Math.round(OY + shakeY + pos.y * TILE) + 1;
+
+  if (G.invuln > 0) frameRect(x - 1, y - 1, TILE, TILE, INK.ASH);   /* static halo */
+  drawMask(PROBE_MASK, x, y, INK.BONE, p.face);
+  if (p.dir) {                                                      /* cable tail */
+    var d = DIRS[p.dir];
+    R(x + 4 - d.c * 5, y + 4 - d.r * 5, 2, 2, INK.ASH);
+  }
+}
+
+function drawGhosts() {
+  var fright = G.fright > 0, late = fright && G.fright < 2.0;
+  for (var i = 0; i < G.ghosts.length; i++) {
+    var g = G.ghosts[i];
+    if (!g.out || g.respawn > 0) continue;
+    var pos = entPos(g);
+    var x = Math.round(OX + shakeX + pos.x * TILE) + 1;
+    var y = Math.round(OY + shakeY + pos.y * TILE) + 1;
+    var body = fright ? INK.ASH : INK.PHANTOM;
+
+    drawMask(SURGE_MASK, x, y, body, 'R');
+    if (fright) {
+      R(x + 1, y + 8, 7, 1, INK.VOID);              /* zigzag hem */
+      R(x + 2, y + 7, 1, 1, INK.VOID);
+      R(x + 6, y + 7, 1, 1, INK.VOID);
+      if (late) {
+        R(x + 2, y + 2, 2, 2, INK.VOID); R(x + 5, y + 2, 2, 2, INK.VOID);
+      } else {
+        R(x + 2, y + 2, 1, 2, INK.VOID); R(x + 6, y + 2, 1, 2, INK.VOID);
+      }
+    } else if (g.id === 2) {
+      R(x + 2, y + 2, 5, 2, INK.VOID);              /* mono-eye: the gate guardian */
+      R(x + 3 + (g.dir === 'R' ? 2 : 0), y + 2, 1, 1, INK.PHANTOM);
+    } else {
+      R(x + 2, y + 2, 2, 2, INK.VOID);
+      R(x + 5, y + 2, 2, 2, INK.VOID);
+      var px = (g.dir === 'R') ? 1 : 0, py = (g.dir === 'D') ? 1 : 0;
+      R(x + 2 + px, y + 2 + py, 1, 1, INK.PHANTOM);
+      R(x + 5 + px, y + 2 + py, 1, 1, INK.PHANTOM);
+    }
+  }
+}
+
+function drawParticles() {
+  for (var i = 0; i < G.parts.length; i++) {
+    var p = G.parts[i];
+    R(p.x, p.y, p.size, p.size, p.col);
+  }
+}
+function drawPopups() {
+  for (var i = 0; i < G.popups.length; i++) {
+    var p = G.popups[i];
+    T(p.txt, p.x, p.y, 1, p.col, 'center');
+  }
+}
+
+/* =========================================================================
+   17. DRAW - HUD, circuit panel, cards
+   ========================================================================= */
+var PANEL = { x: 336, y: 26, w: 133, h: 122 };
+
+function drawHUD() {
+  T('SCORE', 12, 4, 1, INK.ASH);
+  T(pad(G.score, 5), 12, 12, 2, INK.BONE);
+
+  /* C7: the authority line. If it says B, only gate B is passable. */
+  var col = CIRC[G.active];
+  if (G.hudFlash > 0 && (G.hudFlash % 4) < 2) col = INK.ASH;   /* flash = hue shift, never hidden */
+  T('LIVE:', 140, 6, 2, INK.ASH);
+  T(G.active, 203, 6, 2, col);
+
+  T('PROBES', 300, 2, 1, INK.ASH);
+  for (var i = 0; i < CFG.lives; i++) {
+    var px = 300 + i * 12, py = 11;
+    if (i < G.lives) {
+      R(px + 1, py, 5, 1, INK.BONE); R(px, py + 1, 7, 1, INK.BONE);
+      R(px, py + 2, 5, 3, INK.BONE); R(px, py + 5, 7, 1, INK.BONE);
+      R(px + 1, py + 6, 5, 1, INK.BONE);
+    } else {
+      frameRect(px, py, 7, 7, INK.ASH);
+    }
+  }
+
+  T('P PAUSE   R REPLAY', 12, 259, 1, INK.ASH);
+  T('LEFT ' + pad(G.left, 3), 331, 259, 1, INK.ASH, 'right');
+}
+
+function drawPanel() {
+  frameRect(PANEL.x, PANEL.y, PANEL.w, PANEL.h, INK.IRON);
+  R(PANEL.x + 1, PANEL.y + 1, PANEL.w - 2, 1, INK.ASH);
+  T('CIRCUIT', PANEL.x + 6, PANEL.y + 5, 1, INK.ASH);
+
+  for (var i = 0; i < 3; i++) {
+    var letter = LETTERS[i], ink = CIRC[letter], live = (G.active === letter);
+    var y = PANEL.y + 20 + i * 24;
+
+    R(PANEL.x + 8, y, 7, 7, ink);                  /* ink chip */
+    T(letter, PANEL.x + 20, y - 3, 2, ink);        /* letter at T2 */
+    R(PANEL.x + 36, y + 1, 9, 5, ink);             /* hatch sample, greyscale-safe */
+    hatchFor(letter, PANEL.x + 36, y + 1, 9, 5, INK.VOID);
+    T(live ? 'OPEN' : 'SHUT', PANEL.x + 50, y, 1, live ? ink : INK.BONE);
+    if (live) frameRect(PANEL.x + 2, y - 4, PANEL.w - 4, 22, ink);   /* the ring, second of two */
+  }
+
+  T('ONE GATE LIVE', PANEL.x + 6, PANEL.y + 96, 1, INK.ASH);
+  T('RING = LIVE', PANEL.x + 6, PANEL.y + 108, 1, INK.ASH);
+}
+
+function cardBox(x, y, w, h) {
+  R(x, y, w, h, INK.VOID);
+  frameRect(x, y, w, h, INK.IRON);
+  R(x + 1, y + 1, w - 2, 1, INK.ASH);
+}
+
+function drawPause() {
+  cardBox(180, 100, 120, 60);
+  T('PAUSED', 240, 110, 2, INK.BONE, 'center');
+  T('P TO RESUME', 240, 138, 1, INK.ASH, 'center');
+}
+
+function drawCard(title, col) {
+  cardBox(140, 88, 200, 84);
+  T(title, 240, 100, 2, col, 'center');
+  T('SCORE ' + pad(G.score, 5), 240, 124, 1, INK.BONE, 'center');
+  T('R - REPLAY', 240, 140, 2, INK.BONE, 'center');
+  T('SPACE TO START', 240, 158, 1, INK.ASH, 'center');
+}
+
+function drawSampleGate(letter, x, y, open) {
+  var ink = CIRC[letter];
+  if (open) drawGateOpen(letter, x, y, ink);
+  else drawGateShut(letter, x, y, ink);
+}
+
+function drawTitle() {
+  ctx.fillStyle = INK.VOID;
+  ctx.fillRect(0, 0, W * M, H * M);
+
+  frameRect(8, 8, 464, 254, INK.IRON);
+  R(9, 9, 462, 1, INK.ASH);
+  R(9, 9, 1, 252, INK.ASH);
+
+  T('SWITCH MAZE', 240, 28, 3, INK.BONE, 'center');
+  T('RELAY VAULT 7', 240, 62, 2, INK.ASH, 'center');
+
+  T('ARROWS / WASD MOVE', 240, 92, 2, INK.BONE, 'center');
+  T('EAT EVERY CONTACT', 240, 110, 2, INK.BONE, 'center');
+  T('TOUCH A BREAKER: ONE GATE OPEN', 240, 128, 2, INK.BONE, 'center');
+  T('FLIP AGAIN TO CHANGE IT', 240, 146, 2, INK.BONE, 'center');
+
+  drawSampleGate('A', 190, 172, true);             /* exactly one is live */
+  drawSampleGate('B', 220, 172, false);
+  drawSampleGate('C', 250, 172, false);
+  T('ONE GATE IS LIVE - THE RING SHOWS WHICH', 240, 194, 1, INK.ASH, 'center');
+
+  T('SPACE TO START', 240, 220, 2, INK.BONE, 'center');
+  T('P PAUSE   R REPLAY', 240, 246, 1, INK.ASH, 'center');
+}
+
+/* =========================================================================
+   18. FRAME
+   ========================================================================= */
+function draw() {
+  ctx.imageSmoothingEnabled = false;
+  shakeX = 0; shakeY = 0;
+  if (G && G.shake > 0) shakeX = (G.shake & 1) ? 2 : -2;
+
+  if (STATE === 'TITLE') { drawTitle(); return; }
+
+  ctx.fillStyle = INK.VOID;
+  ctx.fillRect(0, 0, W * M, H * M);
+  ctx.drawImage(bgCvs, shakeX * M, shakeY * M);
+
+  drawPellets();
+  drawGates();
+  drawSwitches();
+  drawParticles();
+  drawGhosts();
+  drawPlayer();
+  drawPopups();
+
+  drawHUD();
+  drawPanel();
+
+  if (STATE === 'PAUSED') drawPause();
+  if (STATE === 'CLEARED') drawCard('VAULT CLEARED', INK.AMBER);
+  if (STATE === 'LOST') drawCard('PROBE LOST', INK.CORAL);
+}
+
+/* =========================================================================
+   19. INPUT - arrows and WASD always, P pause, R replay, SPACE start
+   ========================================================================= */
+var KEYS = {
+  ArrowUp: 'U', ArrowDown: 'D', ArrowLeft: 'L', ArrowRight: 'R',
+  KeyW: 'U', KeyS: 'D', KeyA: 'L', KeyD: 'R'
+};
+
+window.addEventListener('keydown', function (e) {
+  audioInit();
+  var code = e.code || e.key;
+
+  if (KEYS[code] || code === ' ' || code === 'Spacebar' || code === 'KeyP' || code === 'KeyR') {
+    if (e.preventDefault) e.preventDefault();
+  }
+
+  if (KEYS[code]) {
+    if (STATE === 'PLAY' && G) G.player.want = KEYS[code];
+    return;
+  }
+  if (code === 'KeyP') {
+    if (STATE === 'PLAY') STATE = 'PAUSED';
+    else if (STATE === 'PAUSED') STATE = 'PLAY';
+    return;
+  }
+  if (code === 'KeyR') { startGame(); return; }
+  if (code === ' ' || code === 'Spacebar') {
+    if (STATE === 'TITLE' || STATE === 'CLEARED' || STATE === 'LOST') startGame();
+  }
+});
+window.addEventListener('keyup', function () {});
+
+window.addEventListener('blur', function () {
+  if (STATE === 'PLAY') STATE = 'PAUSED';
+});
+
+cvs.addEventListener('click', function () { if (cvs.focus) cvs.focus(); });
+if (cvs.focus) cvs.focus();
+
+/* =========================================================================
+   20. BOOT
+   ========================================================================= */
+selfTest();                     /* silent on pass, console.error on fail */
+
+var acc = 0, last = 0;
+function loop(ts) {
+  if (!last) last = ts;
+  var dt = (ts - last) / 1000;
+  last = ts;
+  if (!(dt > 0)) dt = 0;
+  if (dt > 0.25) dt = 0.25;
+  acc += dt;
+  var guard = 0;
+  while (acc >= STEP && guard++ < 8) { update(STEP); acc -= STEP; }
+  draw();
+  window.requestAnimationFrame(loop);
+}
+window.requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
