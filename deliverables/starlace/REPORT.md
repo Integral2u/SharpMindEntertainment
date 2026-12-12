@@ -51,3 +51,13 @@ Before anything is written to `Repository/`:
 - **Speed ramp:** base speed 2.60 -> 3.60 and per-depth ramp 0.0075 -> 0.0100. The course accelerates harder and finishes sooner.
 - **Tether removed:** the magenta loom tail from the centre to the ship is gone.
 - **Verified:** starts on Enter, steers with arrows, console clean.
+
+---
+
+## Post update 2
+
+- **Levels:** four ten-ring levels, each +0.80 u/s. A `LEVEL N - SPEED UP` banner marks the change.
+- **Faster:** base speed 4.60 and depth ramp 0.0130, so the course is quicker from the first ring.
+- **Vertical movement:** arrows/WASD move both axes. Ring passes are radial, and the top/bottom tunnel walls now count as contact.
+- **Rear-view flyer:** replaced the triangle with a wireframe interceptor (fuselage, cockpit, swept wings, twin engines). The hull banks with horizontal velocity and the engine flare grows with the level.
+- **Verified:** starts on Enter, moves up/down/left/right, reaches LEVEL 2 on ring 10, console clean.

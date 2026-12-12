@@ -22,39 +22,43 @@
    Interface: Artifacts/d771f9c6e377/unit-design/role-ux.md
    Drawing  : Artifacts/d771f9c6e377/unit-art/role-art-2d.md
 
-   THE LOOP: a ring streams out of the vanishing point. Steer the NEEDLE left or
-   right to thread it. Thread it and the thread grows; miss it or touch the wall
-   and the thread snaps and you lose a life. Consume ring 40 with a life in hand
-   and the course is clear. Three lives. ENTER restarts from a full reset.
+   THE LOOP: a ring streams out of the vanishing point. Steer the FLYER left/right
+   and up/down to thread it. Thread it and the thread grows; miss it or touch the
+   tunnel wall and the thread snaps and you lose a life. Consume ring 40 with a
+   life in hand and the course is clear. Four levels of ten rings, each faster.
+   Three lives. ENTER restarts from a full reset.
 
    FLAGGED DEVIATIONS from the written specs (deliberate, never silent):
-   1. shipClamp = 0.92 (art A3) instead of systems' 0.97, so the 30 px hull's
-      wingtip meets the drawn 190 px bore on the exact frame the wall hit fires.
-      ONE constant drives both the position clamp and the wall trigger.
-   2. The bore is drawn STRAIGHT (art A1). Xc(Z)=0.35*sin(0.105Z) is used only to
-      place rings, never painted, so the picture cannot lie about the collision.
+   1. shipClampX = 0.92 and shipClampY = 0.88. The horizontal constant follows
+      art A3; the vertical one gives the second axis the same useful travel.
+   2. The bore is drawn STRAIGHT (art A1). Xc(Z)=0.35*sin(0.105Z) and
+      Yc(Z)=0.14*sin(0.083Z+1.1) place rings, never painted, so the picture
+      cannot lie about the collision.
    3. Passed rings are CULLED at the crossing plane (art A4). THREAD and MISS are
       shown by an inward collapse / outward expansion, not a "dim ring behind".
    4. HUD row 2 sits at y 30 (art A5), not UX's y 34, so its VOID shadow cannot
-      notch the near cross-section's top vertex at y 50.
+      notch the near cross-section's top vertex at y 50. The level line sits below
+      the progress bar at y 48.
    5. Score pops sit at a fixed y 166 (art 8) rather than rising (UX 3.3).
    6. LACED holds 0.2 s = 100 ms hold + 100 ms fade (UX U3), not a single frame.
-   7. The loom tail is a plain 2 px stroke, not Bresenham-stepped (art 6): a
-      stepped line shimmers at fractional window scale. Length and beads match.
-   8. Wall re-arm needs |Xs| < 0.88 (art A3) rather than systems' 0.90, because
-      the clamp moved to 0.92 and 0.90 would leave only 2 px of separation.
+   7. The magenta loom tail was removed in the first post update. The rear-view
+      flyer is a local wireframe that banks with horizontal velocity; the cockpit
+      centre is the pass point on both axes.
+   8. Wall re-arm needs |Xs| < 0.86 and |Ys| < 0.82, so a corner contact has
+      separation on both axes before the next hit can charge a life.
    9. Systems rule 7 recentres to clamp(Xc(Z),+-0.86). Because the bore is drawn
-      straight (deviation 2), the axis the player can SEE is X = 0, so recovery
-      recentres to 0. Same intent, no fairness change, nothing invisible.
+      straight (deviation 2), the axes the player can SEE are X = 0 and Y = 0,
+      so recovery recentres both to 0. Same intent, no fairness change.
   10. TUNE.startRing is a QA hook, NOT a player-facing key - there is no key for
-      it. Setting it to 33 starts at ring 34 (4.13 u/s) so ring and wall
-      collisions can be proved at top speed in a second instead of seventy.
-      It defaults to 0 and no published build may change it.
+      it. Setting it to 33 starts at ring 34 at the level-4 speed so ring and wall
+      collisions can be proved in a second instead of the full course. It defaults
+      to 0 and no published build may change it.
 
-   NOT in this build: camera dip, numeric speed readout, quit key, mouse or touch
-   input, levels, assets, audio files, network, libraries. Score is exactly three
-   sources: 100 x multiplier per ring, LACED +500 every 10, clear bonus 2000 per
-   life remaining. A perfect run is exactly 24,000.
+   Levels: rings 1-10, 11-20, 21-30 and 31-40 add another 0.80 u/s. The speed is
+   otherwise a function of depth. NOT in this build: camera dip, numeric speed
+   readout, quit key, mouse or touch input, assets, audio files, network,
+   libraries. Score is exactly three sources: 100 x multiplier per ring, LACED
+   +500 every 10, clear bonus 2000 per life remaining. A perfect run is 24,000.
    ========================================================================== */
 (function(){
 
@@ -64,10 +68,12 @@ var VOID="#000000", CYAN="#00E5FF", WHITE="#FFFFFF", AMBER="#FFB000",
 
 /* ---- one tunables block, on purpose (systems 6) ---- */
 var TUNE={
-  rings:40, ringSpacing:6.0, passTolerance:0.30, ringRadius:0.30, boreRadius:1.0,
-  shipClamp:0.92, wallReArm:0.88, wallImmune:1.0, lifeLostHold:0.8, lives:3,
-  speedBase:3.60, speedPerZ:0.0100,
-  steerAccel:10.0, steerMaxSpeed:2.20, steerDamping:8.0,
+  rings:40, ringSpacing:6.0, passTolerance:0.34, ringRadius:0.30, boreRadius:1.0,
+  levels:4, levelRings:10,
+  shipClampX:0.92, shipClampY:0.88, wallReArmX:0.86, wallReArmY:0.82,
+  wallImmune:1.0, lifeLostHold:0.8, lives:3,
+  speedBase:4.60, speedPerZ:0.0130, levelSpeed:0.80,
+  steerAccel:16.0, steerMaxSpeed:3.00, steerDamping:7.0,
   chainStep:4, chainCap:5, ringScore:100, lacedEvery:10, lacedBonus:500,
   clearBonusPerLife:2000,
   camDepth:8.0, K:1520, designW:640, designH:480,
@@ -232,15 +238,17 @@ try{ best=parseInt(localStorage.getItem(BESTKEY)||"0",10)||0; }catch(e){ best=0;
 function saveBest(v){ try{ localStorage.setItem(BESTKEY,String(v)); }catch(e){} }
 
 /* ---- input (UX 4). Steering is state; everything else is an edge. ---- */
-var down={left:false,right:false};
-var GUARD={ArrowLeft:1,ArrowRight:1,KeyA:1,KeyD:1,Space:1,Enter:1,NumpadEnter:1,KeyP:1};
-function clearKeys(){ down.left=false; down.right=false; }
+var down={left:false,right:false,up:false,down:false};
+var GUARD={ArrowLeft:1,ArrowRight:1,ArrowUp:1,ArrowDown:1,KeyA:1,KeyD:1,KeyW:1,KeyS:1,Space:1,Enter:1,NumpadEnter:1,KeyP:1};
+function clearKeys(){ down.left=false; down.right=false; down.up=false; down.down=false; }
 window.addEventListener("keydown",function(e){
   var k=e.code;
   if(GUARD[k]) e.preventDefault();        /* arrows and SPACE scroll the cabinet */
   audioOn();
   if(k==="ArrowLeft"||k==="KeyA") down.left=true;
   if(k==="ArrowRight"||k==="KeyD") down.right=true;
+  if(k==="ArrowUp"||k==="KeyW") down.up=true;
+  if(k==="ArrowDown"||k==="KeyS") down.down=true;
   if(e.repeat) return;                    /* a held ENTER must not restart twice */
   if(k==="Enter"||k==="NumpadEnter"||k==="Space"){
     if(state===ST.TITLE) startRun();
@@ -253,6 +261,8 @@ window.addEventListener("keyup",function(e){
   var k=e.code;
   if(k==="ArrowLeft"||k==="KeyA") down.left=false;
   if(k==="ArrowRight"||k==="KeyD") down.right=false;
+  if(k==="ArrowUp"||k==="KeyW") down.up=false;
+  if(k==="ArrowDown"||k==="KeyS") down.down=false;
 },false);
 window.addEventListener("blur",function(){
   clearKeys();
@@ -267,16 +277,24 @@ document.addEventListener("visibilitychange",function(){
 
 /* ---- the course: deterministic, so QA can reproduce it (systems 5) ---- */
 function xCurve(z){ return 0.35*Math.sin(0.105*z); }
+function yCurve(z){ return 0.14*Math.sin(0.083*z+1.1); }
 function ampFor(k){ return k<=8?0.14:(k<=21?0.24:(k<=33?0.32:0.40)); }
+function yAmpFor(k){ return k<=8?0.06:(k<=21?0.11:(k<=33?0.15:0.18)); }
+function levelOf(k){ return Math.min(TUNE.levels,1+Math.floor((Math.max(1,k)-1)/TUNE.levelRings)); }
 function mult(chain){ return Math.min(TUNE.chainCap,1+Math.floor(chain/TUNE.chainStep)); }
 function buildRings(){
-  var out=[], prevSign=1, k, z, sign;
+  var out=[], prevSign=1, k, z, sign, ysign;
   for(k=1;k<=TUNE.rings;k++){
     z=TUNE.ringSpacing*k;
     sign=(k%2===1)?-1:1;
     if(k%5===0) sign=prevSign;              /* a "hold" beat every five rings */
     prevSign=sign;
-    out.push({k:k,z:z,x:clamp(xCurve(z)+sign*ampFor(k),-0.62,0.62)});
+    ysign=(k%3===0)?sign:-sign;             /* vertical weave, out of phase with x */
+    out.push({
+      k:k,z:z,
+      x:clamp(xCurve(z)+sign*ampFor(k),-0.62,0.62),
+      y:clamp(yCurve(z)+ysign*yAmpFor(k),-0.38,0.38)
+    });
   }
   return out;
 }
@@ -285,11 +303,12 @@ function startRun(){
   var rings=buildRings();
   var start=Math.max(0,Math.min(TUNE.rings-1,Math.floor(TUNE.startRing)));
   run={
-    Z:TUNE.ringSpacing*start, Xs:0, vx:0,
+    Z:TUNE.ringSpacing*start, Xs:0, Ys:0, vx:0, vy:0,
     lives:TUNE.lives, score:0, chain:0, consumed:start, idx:start, rings:rings,
+    level:levelOf(start+1),
     wallArmed:true, wallImmune:0, holdT:0, endT:0,
     hintT:5.0, hintDone:false, evt:null, pops:[], fx:[],
-    tailFlash:0, wallFlash:0, wallSide:1, newBest:false, bonus:0
+    tailFlash:0, wallFlash:0, wallSide:1, wallAxis:"x", newBest:false, bonus:0
   };
   paused=false;                            /* a paused run must never leak into a new one */
   clearKeys();
@@ -326,7 +345,7 @@ function onThread(r){
   run.score+=pts;
   run.chain++;
   run.hintDone=true;
-  run.fx.push({kind:"thread",x:r.x,t:0,dur:0.18});
+  run.fx.push({kind:"thread",x:r.x,y:r.y,t:0,dur:0.18});
   run.pops.push({txt:"+"+pts,x:clamp(VPX+(TUNE.K/TUNE.camDepth)*r.x,60,580),t:0,dur:0.45});
   blip(320+m*140,0.05,0.05);
   if(run.chain%TUNE.lacedEvery===0){
@@ -334,6 +353,12 @@ function onThread(r){
     run.evt={txt:"LACED +"+TUNE.lacedBonus,col:MAG,t:0,dur:0.6};
     run.tailFlash=0.2;
     blip(990,0.10,0.05);
+  }
+  var nextLevel=levelOf(Math.min(TUNE.rings,run.idx+1));
+  if(nextLevel>run.level&&r.k<TUNE.rings){
+    run.level=nextLevel;
+    run.evt={txt:"LEVEL "+nextLevel+" - SPEED UP",col:CYAN,t:0,dur:1.1};
+    blip(740,0.08,0.05);
   }
   if(r.k===TUNE.rings) finishClear();      /* ring 40 consumed with a life in hand */
 }
@@ -347,15 +372,16 @@ function loseLife(){
   run.lives--;
   run.chain=0;
   run.hintDone=true;
-  run.Xs=0;                                /* the axis the player can actually see */
-  run.vx=0;
+  run.Xs=0; run.Ys=0;                     /* recentre both axes after a loss */
+  run.vx=0; run.vy=0;
   run.wallArmed=false;                     /* systems rule 3: re-arm on separation */
   run.wallImmune=TUNE.wallImmune;
   run.evt={txt:"THREAD SNAPPED",col:RED,t:0,dur:0.7};
   blip(110,0.16,0.07);
 }
 function onMiss(r){
-  run.fx.push({kind:"miss",x:r.x,t:0,dur:0.25});
+  run.fx.push({kind:"miss",x:r.x,y:r.y,t:0,dur:0.25});
+  run.level=Math.max(run.level,levelOf(Math.min(TUNE.rings,run.idx+1)));
   loseLife();
   /* systems C3: the last ring ends the course either way. A miss costs a life,
      not the run, so it must not also cost the win. */
@@ -363,7 +389,9 @@ function onMiss(r){
   startHold();
 }
 function onWall(){
-  run.wallSide=(run.Xs>0?1:-1);
+  var hitX=Math.abs(run.Xs)>=TUNE.shipClampX;
+  run.wallAxis=hitX?"x":"y";
+  run.wallSide=hitX?(run.Xs>0?1:-1):(run.Ys>0?1:-1);
   run.wallFlash=0.18;
   loseLife();
   startHold();
@@ -382,45 +410,58 @@ function updTimers(dt){
 }
 
 function playStep(dt){
-  var prevZ=run.Z, prevX=run.Xs, dir=0, r, den, a, xe;
+  var prevZ=run.Z, prevX=run.Xs, prevY=run.Ys, dx=0, dy=0, r, den, a, xe, ye;
 
-  /* steering: one axis, with inertia (systems 5) */
-  if(down.left) dir-=1;
-  if(down.right) dir+=1;
-  if(dir!==0){
-    run.vx=clamp(run.vx+dir*TUNE.steerAccel*dt,-TUNE.steerMaxSpeed,TUNE.steerMaxSpeed);
+  /* steering: two axes, with inertia (systems 5) */
+  if(down.left) dx-=1;
+  if(down.right) dx+=1;
+  if(down.up) dy-=1;
+  if(down.down) dy+=1;
+  if(dx!==0){
+    run.vx=clamp(run.vx+dx*TUNE.steerAccel*dt,-TUNE.steerMaxSpeed,TUNE.steerMaxSpeed);
   }else{
     run.vx*=Math.exp(-TUNE.steerDamping*dt);
     if(Math.abs(run.vx)<0.001) run.vx=0;
   }
+  if(dy!==0){
+    run.vy=clamp(run.vy+dy*TUNE.steerAccel*dt,-TUNE.steerMaxSpeed,TUNE.steerMaxSpeed);
+  }else{
+    run.vy*=Math.exp(-TUNE.steerDamping*dt);
+    if(Math.abs(run.vy)<0.001) run.vy=0;
+  }
   run.Xs+=run.vx*dt;
-  if(run.Xs>TUNE.shipClamp){ run.Xs=TUNE.shipClamp; if(run.vx>0) run.vx=0; }
-  if(run.Xs<-TUNE.shipClamp){ run.Xs=-TUNE.shipClamp; if(run.vx<0) run.vx=0; }
+  run.Ys+=run.vy*dt;
+  if(run.Xs>TUNE.shipClampX){ run.Xs=TUNE.shipClampX; if(run.vx>0) run.vx=0; }
+  if(run.Xs<-TUNE.shipClampX){ run.Xs=-TUNE.shipClampX; if(run.vx<0) run.vx=0; }
+  if(run.Ys>TUNE.shipClampY){ run.Ys=TUNE.shipClampY; if(run.vy>0) run.vy=0; }
+  if(run.Ys<-TUNE.shipClampY){ run.Ys=-TUNE.shipClampY; if(run.vy<0) run.vy=0; }
 
-  /* forward progress: speed is a function of distance only, never of skill */
-  run.Z+=(TUNE.speedBase+TUNE.speedPerZ*run.Z)*dt;
+  /* forward progress: speed is a function of distance and level, never of skill */
+  run.Z+=(TUNE.speedBase+TUNE.speedPerZ*run.Z+TUNE.levelSpeed*(run.level-1))*dt;
 
   /* --- ring crossing, solved at the EXACT crossing fraction (systems 2) ---
-     At 4.40 u/s the ship covers 0.073 units of depth per frame - 1.2% of the
-     6-unit ring spacing - so nothing can tunnel. Solving for the crossing keeps
-     the pass test exact instead of approximate, and interpolates lateral motion
-     so a fast sweep across the rim cannot be judged at the wrong X. */
+     The pass test is radial, so the drawn hoop IS the window on both axes.
+     Solving for the crossing keeps it exact instead of approximate, and
+     interpolates both axes so a fast diagonal sweep is judged at the rim. */
   r=run.rings[run.idx];
   if(r&&run.Z>=r.z){
     den=run.Z-prevZ;
     a=den>1e-9?clamp((r.z-prevZ)/den,0,1):1;
     xe=prevX+a*(run.Xs-prevX);
+    ye=prevY+a*(run.Ys-prevY);
     run.idx++;
     run.consumed++;
-    if(Math.abs(xe-r.x)<=TUNE.passTolerance) onThread(r); else onMiss(r);
+    if(Math.hypot(xe-r.x,ye-r.y)<=TUNE.passTolerance) onThread(r); else onMiss(r);
     return;            /* one ring, one evaluation, one life, per frame - ever */
   }
 
   /* --- wall contact: latch re-arms on separation, plus 1.0 s of immunity, so a
      single contact costs one life and lying on the wall cannot drain the run --- */
   if(run.wallImmune>0) run.wallImmune=Math.max(0,run.wallImmune-dt);
-  if(!run.wallArmed&&run.wallImmune<=0&&Math.abs(run.Xs)<TUNE.wallReArm) run.wallArmed=true;
-  if(run.wallArmed&&Math.abs(run.Xs)>=TUNE.shipClamp) onWall();
+  if(!run.wallArmed&&run.wallImmune<=0
+     &&Math.abs(run.Xs)<TUNE.wallReArmX&&Math.abs(run.Ys)<TUNE.wallReArmY) run.wallArmed=true;
+  if(run.wallArmed
+     &&(Math.abs(run.Xs)>=TUNE.shipClampX||Math.abs(run.Ys)>=TUNE.shipClampY)) onWall();
 }
 
 function update(dt){
@@ -484,7 +525,7 @@ function drawBore(z){
 
 /* hoops: culled to 8 < D <= 44, drawn far -> near, exactly one is the target */
 function drawHoops(){
-  var list=[], i, j, r, D, it, ppu, rp, cx, rank, al, dr;
+  var list=[], i, j, r, D, it, ppu, rp, cx, cy, rank, al, dr;
   for(i=run.idx;i<run.rings.length;i++){
     r=run.rings[i];
     D=TUNE.camDepth+(r.z-run.Z);
@@ -499,26 +540,27 @@ function drawHoops(){
     ppu=TUNE.K/it.D;
     rp=ppu*TUNE.ringRadius;              /* 57.0 px at the crossing plane */
     cx=VPX+ppu*it.r.x;
+    cy=VPY+ppu*it.r.y;
     rank=list.length-j;                  /* 1 = nearest ahead */
     if(it.r===target){
       ctx.strokeStyle=CYAN;
       ctx.globalAlpha=0.18; ctx.lineWidth=SC(5);
-      polyPath(cx,VPY,rp,16); ctx.stroke();        /* one glow pass, no more */
+      polyPath(cx,cy,rp,16); ctx.stroke();         /* one glow pass, no more */
       ctx.globalAlpha=0.95; ctx.lineWidth=SC(2);
-      polyPath(cx,VPY,rp,16); ctx.stroke();
+      polyPath(cx,cy,rp,16); ctx.stroke();
       ctx.globalAlpha=1;
       /* 4 inward AMBER ticks: the window is visibly wider than the stroke */
-      rect(cx+rp-5,VPY-1,5,2,AMBER);
-      rect(cx-rp,  VPY-1,5,2,AMBER);
-      rect(cx-1,VPY+rp-5,2,5,AMBER);
-      rect(cx-1,VPY-rp,  2,5,AMBER);
+      rect(cx+rp-5,cy-1,5,2,AMBER);
+      rect(cx-rp,  cy-1,5,2,AMBER);
+      rect(cx-1,cy+rp-5,2,5,AMBER);
+      rect(cx-1,cy-rp,  2,5,AMBER);
       dr=clamp(rp/10,3,5);                         /* 5 px near, 3 px far */
       ctx.fillStyle=AMBER;
-      ctx.beginPath(); ctx.arc(X(cx),Y(VPY),SC(dr/2),0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(X(cx),Y(cy),SC(dr/2),0,Math.PI*2); ctx.fill();
     }else{
       al=FAR_A[clamp(rank-2,0,FAR_A.length-1)];
       ctx.globalAlpha=al; ctx.lineWidth=SC(1.25); ctx.strokeStyle=CYAN;
-      polyPath(cx,VPY,rp,16); ctx.stroke();
+      polyPath(cx,cy,rp,16); ctx.stroke();
     }
   }
   ctx.globalAlpha=1;
@@ -528,62 +570,108 @@ function drawHoops(){
    not colour, carries the verdict - so it survives greyscale and top speed. */
 function drawFx(){
   var r0=(TUNE.K/TUNE.camDepth)*TUNE.ringRadius;   /* 57 px: the crossing window */
-  var i, s, f, q, cx, ang, d2;
+  var i, s, f, q, cx, cy, ang, d2;
   for(i=0;i<run.fx.length;i++){
     f=run.fx[i];
     q=clamp(f.t/f.dur,0,1);
     cx=VPX+(TUNE.K/TUNE.camDepth)*f.x;
+    cy=VPY+(TUNE.K/TUNE.camDepth)*f.y;
     if(f.kind==="thread"){
       ctx.globalAlpha=1-q*0.3;
       ctx.strokeStyle=WHITE; ctx.lineWidth=SC(2);
-      polyPath(cx,VPY,r0*(1-q),16); ctx.stroke();
+      polyPath(cx,cy,r0*(1-q),16); ctx.stroke();
       ctx.fillStyle=AMBER; ctx.globalAlpha=1-q;
       for(s=0;s<6;s++){
         ang=s*Math.PI/3; d2=r0+40*q;
         ctx.beginPath();
-        ctx.arc(X(cx+Math.cos(ang)*d2),Y(VPY+Math.sin(ang)*d2),SC(1),0,Math.PI*2);
+        ctx.arc(X(cx+Math.cos(ang)*d2),Y(cy+Math.sin(ang)*d2),SC(1),0,Math.PI*2);
         ctx.fill();
       }
     }else{
       ctx.globalAlpha=0.9*(1-q);
       ctx.strokeStyle=RED; ctx.lineWidth=SC(2.5);
-      polyPath(cx,VPY,r0+(120-r0)*q,16); ctx.stroke();
+      polyPath(cx,cy,r0+(120-r0)*q,16); ctx.stroke();
     }
   }
   ctx.globalAlpha=1;
 }
 
-/* the NEEDLE: 5 WHITE strokes, no rotation ever, drawn last so nothing hides it.
-   The 2 px pinstripe is the aim point: it sits on x = VPX + 190*Xs. */
+/* the FLYER: a rear-view wireframe interceptor. The cockpit centre is the
+   aim point; the hull banks with horizontal velocity and the engines flare
+   with the current level. The exhaust sits behind the hull. */
 function drawShip(){
-  var sx=VPX+(TUNE.K/TUNE.camDepth)*run.Xs, sy=VPY;
-  ctx.strokeStyle=WHITE; ctx.lineJoin="round"; ctx.globalAlpha=1;
-  ctx.lineWidth=SC(2);
-  ctx.beginPath();
-  ctx.moveTo(X(sx-15),Y(sy+8)); ctx.lineTo(X(sx),Y(sy-12)); ctx.lineTo(X(sx+15),Y(sy+8));
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(X(sx),Y(sy-12)); ctx.lineTo(X(sx),Y(sy+6));
-  ctx.stroke();
-  ctx.lineWidth=SC(1.5);
-  ctx.beginPath(); ctx.moveTo(X(sx-6),Y(sy+3)); ctx.lineTo(X(sx+6),Y(sy+3)); ctx.stroke();
-  ctx.globalAlpha=0.6; ctx.lineWidth=SC(1);
-  ctx.beginPath();
-  ctx.moveTo(X(sx-3),Y(sy+9)); ctx.lineTo(X(sx-3),Y(sy+12));
-  ctx.moveTo(X(sx+3),Y(sy+9)); ctx.lineTo(X(sx+3),Y(sy+12));
-  ctx.stroke();
+  var ppu=TUNE.K/TUNE.camDepth;
+  var sx=VPX+ppu*run.Xs, sy=VPY+ppu*run.Ys;
+  var bank=clamp(run.vx/TUNE.steerMaxSpeed,-1,1)*0.30;
+  var cos=Math.cos(bank), sin=Math.sin(bank);
+  var t=(Date.now()%1000)/1000;
+  var thrust=1+0.18*Math.sin(t*Math.PI*2)+run.level*0.08;
+
+  function px(x,y){ return [sx+x*cos-y*sin, sy+x*sin+y*cos]; }
+  function line(a,b,col,w,alpha){
+    var p=px(a[0],a[1]), q=px(b[0],b[1]);
+    ctx.globalAlpha=alpha===undefined?1:alpha;
+    ctx.strokeStyle=col; ctx.lineWidth=SC(w);
+    ctx.beginPath(); ctx.moveTo(X(p[0]),Y(p[1])); ctx.lineTo(X(q[0]),Y(q[1])); ctx.stroke();
+    ctx.globalAlpha=1;
+  }
+  function poly(points,col,w,alpha,fill){
+    var i,p;
+    ctx.globalAlpha=alpha===undefined?1:alpha;
+    ctx.strokeStyle=col; ctx.lineWidth=SC(w); ctx.beginPath();
+    for(i=0;i<points.length;i++){
+      p=px(points[i][0],points[i][1]);
+      if(i===0) ctx.moveTo(X(p[0]),Y(p[1])); else ctx.lineTo(X(p[0]),Y(p[1]));
+    }
+    ctx.closePath();
+    if(fill){ ctx.fillStyle=fill; ctx.fill(); }
+    ctx.stroke(); ctx.globalAlpha=1;
+  }
+
+  ctx.lineJoin="round"; ctx.lineCap="round";
+
+  /* engine glow, behind the hull */
+  var flame=10+8*thrust;
+  line([-8,9],[-8,9+flame],AMBER,2,0.9);
+  line([8,9],[8,9+flame],AMBER,2,0.9);
+  line([-8,9],[-8,9+flame*0.55],WHITE,1,0.9);
+  line([8,9],[8,9+flame*0.55],WHITE,1,0.9);
+  ctx.globalAlpha=0.35; ctx.fillStyle=AMBER;
+  ctx.beginPath(); ctx.arc(X(px(-8,10)[0]),Y(px(-8,10)[1]),SC(3),0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(X(px(8,10)[0]),Y(px(8,10)[1]),SC(3),0,Math.PI*2); ctx.fill();
   ctx.globalAlpha=1;
+
+  /* swept wings, wingtip fins and twin nacelles */
+  poly([[-4,-3],[-23,3],[-19,9],[-6,7]],WHITE,2,1);
+  poly([[4,-3],[23,3],[19,9],[6,7]],WHITE,2,1);
+  poly([[-23,3],[-20,-3],[-16,0]],CYAN,1.4,0.9);
+  poly([[23,3],[20,-3],[16,0]],CYAN,1.4,0.9);
+  poly([[-11,5],[-6,5],[-6,11],[-11,11]],WHITE,1.6,1);
+  poly([[6,5],[11,5],[11,11],[6,11]],WHITE,1.6,1);
+  line([-9,10],[-9,13],AMBER,1.6,0.9);
+  line([9,10],[9,13],AMBER,1.6,0.9);
+
+  /* central fuselage, canopy and spine */
+  poly([[0,-19],[5,-9],[5,7],[-5,7],[-5,-9]],WHITE,2,1);
+  poly([[0,-8],[-3,-3],[0,1],[3,-3]],CYAN,1.4,0.95);
+  line([0,-19],[0,7],WHITE,1.2,0.85);
+  line([-5,5],[5,5],WHITE,1,0.7);
+  line([-5,0],[-4,6],WHITE,1,0.6);
+  line([5,0],[4,6],WHITE,1,0.6);
+
+  ctx.lineJoin="miter"; ctx.lineCap="butt";
 }
 
 /* WALL: the contacted half of the near cross-section goes RED, plus an edge bar.
    No screen shake, no whole-screen flash - the previous cycle's strobe note. */
 function drawWallFlash(){
   var p=clamp(run.wallFlash/0.18,0,1), start, i, ang, px, py, R;
+  var vertical=run.wallAxis==="y";
   R=TUNE.boreRadius*TUNE.K/TUNE.camDepth;
   ctx.globalAlpha=0.40+0.50*p;
   ctx.strokeStyle=RED; ctx.lineWidth=SC(3);
   ctx.beginPath();
-  start=run.wallSide>0?-Math.PI/2:Math.PI/2;
+  start=vertical?(run.wallSide>0?0:Math.PI):(run.wallSide>0?-Math.PI/2:Math.PI/2);
   for(i=0;i<=8;i++){
     ang=start+i*(Math.PI/8);
     px=VPX+Math.cos(ang)*R;
@@ -591,7 +679,12 @@ function drawWallFlash(){
     if(i===0) ctx.moveTo(X(px),Y(py)); else ctx.lineTo(X(px),Y(py));
   }
   ctx.stroke();
-  rect(run.wallSide>0?W-6:4,0,2,H,RED);
+  rect(
+    vertical?0:(run.wallSide>0?W-6:4),
+    vertical?(run.wallSide>0?H-6:4):0,
+    vertical?W:2,
+    vertical?2:H,
+    RED);
   ctx.globalAlpha=1;
 }
 
@@ -628,6 +721,7 @@ function drawHUD(){
   ctx.strokeStyle=CYAN; ctx.lineWidth=SC(1);
   ctx.strokeRect(X(260),Y(36),SC(120),SC(5));
   if(run.consumed>0) rect(261,37,118*(run.consumed/TUNE.rings),3,GREEN);
+  text("LEVEL "+run.level,VPX,48,1,CYAN,"center");
   for(i=0;i<TUNE.lives;i++){
     cx=560+i*22; cy=22;
     alive=i<run.lives; last=alive&&run.lives===1;
@@ -648,24 +742,26 @@ function drawHUD(){
 
 /* attract loop behind the title: the same bore and three hoops, no ship */
 function drawTitle(){
-  var i, D, ppu, cx;
+  var i, D, ppu, cx, cy;
   drawBore(titleZ);
   for(i=0;i<3;i++){
     D=12+i*11;
     ppu=TUNE.K/D;
     cx=VPX+ppu*clamp(xCurve(titleZ+D)-0.10*i,-0.62,0.62);
+    cy=VPY+ppu*clamp(yCurve(titleZ+D)+0.06*i,-0.38,0.38);
     ctx.globalAlpha=0.55-i*0.14;
     ctx.strokeStyle=CYAN; ctx.lineWidth=SC(i===0?2:1.25);
-    polyPath(cx,VPY,ppu*TUNE.ringRadius,16); ctx.stroke();
+    polyPath(cx,cy,ppu*TUNE.ringRadius,16); ctx.stroke();
   }
   ctx.globalAlpha=1;
   text("STARLACE",VPX,92,4,WHITE,"center");
   text("THREAD THE LIGHT",VPX,132,2,CYAN,"center");
-  text("ARROWS OR A D STEER",VPX,180,2,WHITE,"center");
+  text("ARROWS / WASD MOVE",VPX,180,2,WHITE,"center");
   text("THREAD EACH RING TO SCORE",VPX,204,2,WHITE,"center");
   text("MISS A RING OR HIT THE WALL: -1 LIFE",VPX,228,2,WHITE,"center");
-  text("3 LIVES - 40 RINGS",VPX,252,2,WHITE,"center");
-  text("ENTER OR SPACE START",VPX,292,3,AMBER,"center");
+  text("3 LIVES - 4 LEVELS - 40 RINGS",VPX,252,2,WHITE,"center");
+  text("EACH LEVEL SPEEDS UP",VPX,276,2,CYAN,"center");
+  text("ENTER OR SPACE START",VPX,300,3,AMBER,"center");
   text("P PAUSE",VPX,328,2,WHITE,"center");
   text("BEST "+pad(best,6),VPX,364,2,WHITE,"center");
 }
