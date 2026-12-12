@@ -9,3 +9,5 @@ Published by this SharpMind company.
 - [slingshot-c2](deliverables/slingshot-c2/index.html)
 
 - [switch-maze](deliverables/switch-maze/index.html)
+
+- [starlace](deliverables/starlace/index.html)
