@@ -66,7 +66,7 @@ var VOID="#000000", CYAN="#00E5FF", WHITE="#FFFFFF", AMBER="#FFB000",
 var TUNE={
   rings:40, ringSpacing:6.0, passTolerance:0.30, ringRadius:0.30, boreRadius:1.0,
   shipClamp:0.92, wallReArm:0.88, wallImmune:1.0, lifeLostHold:0.8, lives:3,
-  speedBase:2.60, speedPerZ:0.0075,
+  speedBase:3.60, speedPerZ:0.0100,
   steerAccel:10.0, steerMaxSpeed:2.20, steerDamping:8.0,
   chainStep:4, chainCap:5, ringScore:100, lacedEvery:10, lacedBonus:500,
   clearBonusPerLife:2000,
@@ -553,29 +553,6 @@ function drawFx(){
   ctx.globalAlpha=1;
 }
 
-/* the thread: a MAGENTA loom tail in screen space; length and beads = multiplier.
-   Chain 0 draws nothing at all - the tail's existence IS the chain state. */
-function drawTail(){
-  if(!run||run.chain<=0) return;
-  var mm=mult(run.chain), L=40+14*(mm-1);
-  var sx=VPX+(TUNE.K/TUNE.camDepth)*run.Xs;
-  var x0=sx, y0=248, x1=VPX+0.45*(sx-VPX), y1=248+L;
-  var flash=run.tailFlash>0, col=flash?WHITE:MAG, b, t, bx, by;
-  ctx.globalAlpha=flash?clamp(run.tailFlash/0.2,0.2,1):0.85;
-  ctx.strokeStyle=col; ctx.lineWidth=SC(2);
-  ctx.beginPath(); ctx.moveTo(X(x0),Y(y0)); ctx.lineTo(X(x1),Y(y1)); ctx.stroke();
-  ctx.fillStyle=col;
-  for(b=1;b<mm;b++){
-    t=b/mm;
-    bx=x0+(x1-x0)*t; by=y0+(y1-y0)*t;
-    ctx.beginPath();
-    ctx.moveTo(X(bx),Y(by-3)); ctx.lineTo(X(bx+3),Y(by));
-    ctx.lineTo(X(bx),Y(by+3)); ctx.lineTo(X(bx-3),Y(by));
-    ctx.closePath(); ctx.fill();
-  }
-  ctx.globalAlpha=1;
-}
-
 /* the NEEDLE: 5 WHITE strokes, no rotation ever, drawn last so nothing hides it.
    The 2 px pinstripe is the aim point: it sits on x = VPX + 190*Xs. */
 function drawShip(){
@@ -725,7 +702,6 @@ function draw(){
     if(run.wallFlash>0) drawWallFlash();
     drawHoops();
     drawFx();
-    drawTail();
     drawShip();
     drawPops();
     drawEvent();

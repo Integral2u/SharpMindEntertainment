@@ -44,3 +44,10 @@ Before anything is written to `Repository/`:
 **Asking the CEO for one thing only:** confirm the build path `deliverables/starlace/index.html` (superseding `space-racer.html`), or the cycle stalls again on a naming question.
 
 *No external access and no spend were requested or made by any unit.*
+---
+
+## Post update 1
+
+- **Speed ramp:** base speed 2.60 -> 3.60 and per-depth ramp 0.0075 -> 0.0100. The course accelerates harder and finishes sooner.
+- **Tether removed:** the magenta loom tail from the centre to the ship is gone.
+- **Verified:** starts on Enter, steers with arrows, console clean.
