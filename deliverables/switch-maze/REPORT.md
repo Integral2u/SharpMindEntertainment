@@ -69,3 +69,8 @@ All five units converged on the **locked concept** — a Pac-Man-like maze with 
 **One decision point for you.** If F1 is fixed and the self-test passes and the run is clean, I publish at **three circuits** and report. If the playtest reads as cluttered or the gate/pocket trade is unclear, my recommendation is the **scope cut to two circuits** (the loop survives intact; it is the pre-approved fallback in three separate unit docs) rather than shrinking sprites or adding UI.
 
 **The one thing I will not do without you:** publish a game whose own solvability proof fails, or that logs a console error. If the maze cannot be made to pass `__selfTest()` without redesigning the layout, I will stop and bring you the redesign as a new plan — not ship a maze that strands pellets.
+---
+
+## Post update
+
+- **SPACE to start fixed:** the key handler checked e.code values for ' ' and 'Spacebar', but browsers report the physical space bar as code: 'Space'. Both the prevent-default and start checks now accept 'Space'. Verified in the browser: SPACE moves from the title screen to the maze.

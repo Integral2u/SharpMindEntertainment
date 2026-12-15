@@ -1132,7 +1132,7 @@ window.addEventListener('keydown', function (e) {
   audioInit();
   var code = e.code || e.key;
 
-  if (KEYS[code] || code === ' ' || code === 'Spacebar' || code === 'KeyP' || code === 'KeyR') {
+  if (KEYS[code] || code === ' ' || code === 'Space' || code === 'Spacebar' || code === 'KeyP' || code === 'KeyR') {
     if (e.preventDefault) e.preventDefault();
   }
 
@@ -1146,7 +1146,7 @@ window.addEventListener('keydown', function (e) {
     return;
   }
   if (code === 'KeyR') { startGame(); return; }
-  if (code === ' ' || code === 'Spacebar') {
+  if (code === ' ' || code === 'Space' || code === 'Spacebar') {
     if (STATE === 'TITLE' || STATE === 'CLEARED' || STATE === 'LOST') startGame();
   }
 });

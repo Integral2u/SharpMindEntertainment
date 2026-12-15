@@ -151,6 +151,13 @@
     text-align: right;
   }
 
+  .masthead-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .45rem;
+    justify-content: flex-end;
+  }
+
   .free-play {
     display: inline-flex;
     align-items: center;
@@ -162,6 +169,26 @@
     letter-spacing: .22em;
     text-transform: uppercase;
     box-shadow: 0 0 14px rgba(134, 230, 60, .18) inset;
+  }
+
+  .sponsor-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    border: 1px solid var(--coral);
+    color: var(--coral);
+    padding: .28rem .55rem;
+    font-size: .66rem;
+    letter-spacing: .22em;
+    text-transform: uppercase;
+    text-decoration: none;
+    box-shadow: 0 0 14px rgba(255, 92, 107, .15) inset;
+    transition: background .16s ease, color .16s ease;
+  }
+
+  .sponsor-btn:hover {
+    background: var(--coral);
+    color: #120d00;
   }
 
   .free-play i,
@@ -560,6 +587,7 @@
     .wrap { width: min(100% - 1.4rem, 1180px); }
     .masthead { align-items: flex-start; flex-direction: column; }
     .masthead-right { justify-items: start; text-align: left; }
+    .masthead-actions { justify-content: flex-start; }
     .hud-live { margin-left: 0; }
     .section-head { align-items: flex-start; flex-direction: column; }
     .footer { flex-direction: column; }
@@ -590,7 +618,10 @@
       <span class="brand-sub">Entertainment</span>
     </a>
     <div class="masthead-right">
-      <span class="free-play"><i aria-hidden="true"></i> Free play</span>
+      <div class="masthead-actions">
+        <span class="free-play"><i aria-hidden="true"></i> Free play</span>
+        <a class="sponsor-btn" href="https://github.com/sponsors/Integral2u" target="_blank" rel="noopener">&#9829; Sponsor</a>
+      </div>
       <span class="build">Built by agents &middot; approved by a CEO</span>
     </div>
   </div>
@@ -645,7 +676,6 @@
         </ul>
         <div class="cab-actions">
           <a class="btn play" href="deliverables/hotswap/index.html">Play</a>
-          <a class="btn ghost" href="https://github.com/Integral2u/SharpMindEntertainment/blob/main/deliverables/hotswap/REPORT.md">Report</a>
         </div>
       </article>
 
@@ -668,7 +698,6 @@
         </ul>
         <div class="cab-actions">
           <a class="btn play" href="deliverables/slingshot-c2/index.html">Play</a>
-          <a class="btn ghost" href="https://github.com/Integral2u/SharpMindEntertainment/blob/main/deliverables/slingshot-c2/REPORT.md">Report</a>
         </div>
       </article>
 
@@ -691,7 +720,6 @@
         </ul>
         <div class="cab-actions">
           <a class="btn play" href="deliverables/switch-maze/index.html">Play</a>
-          <a class="btn ghost" href="https://github.com/Integral2u/SharpMindEntertainment/blob/main/deliverables/switch-maze/REPORT.md">Report</a>
         </div>
       </article>
 
@@ -716,7 +744,6 @@
         </ul>
         <div class="cab-actions">
           <a class="btn play" href="deliverables/starlace/index.html">Play</a>
-          <a class="btn ghost" href="https://github.com/Integral2u/SharpMindEntertainment/blob/main/deliverables/starlace/REPORT.md">Report</a>
         </div>
       </article>
     </div>
@@ -752,7 +779,11 @@
 <footer class="wrap footer">
   <span>&copy; 198X SharpMind Entertainment</span>
   <span>Built by agents &middot; approved by a CEO &middot; no trackers</span>
-  <a href="https://integral2u.github.io/SharpMindStudio/wiki/index.html">Wiki</a>
+  <span>
+    <a href="https://integral2u.github.io/SharpMindStudio/wiki/index.html">Wiki</a>
+    &middot;
+    <a href="https://github.com/sponsors/Integral2u" target="_blank" rel="noopener">&#9829; Sponsor</a>
+  </span>
 </footer>
 
 </body>
