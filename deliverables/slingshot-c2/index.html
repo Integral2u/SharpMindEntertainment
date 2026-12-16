@@ -27,6 +27,11 @@
   never win on throttle alone. Sitting inside a rival's rearward WAKE cone raises your speed cap
   to that rival's speed (you HOLD STATION and charge). SPACE at a full meter slings you past.
   Leading is slow and cannot recharge, so you must drop back into the next wake before the line.
+
+  Post-fix controls: auto-throttle keeps the car rolling (Down/S brakes), arrows or WASD steer,
+  Space or Enter slings at full wake and starts/restarts, P pauses, R restarts. Wall spins
+  recover on the racing line so a new player is never trapped against a wall. The finish rank
+  compares completed laps correctly, so winning is actually possible.
 */
 (function () {
 'use strict';
@@ -35,22 +40,21 @@
    TUNE — the one and only tuning block (§13). Nothing numeric lives outside it.
    ========================================================================= */
 var TUNE = {
-  PLAYER_MAX: 50,              // px/s — cap outside every cone. Slower than EVERY rival.
-  ACCEL: 95,                   // px/s^2
+  PLAYER_MAX: 50,              // px/s - auto-throttle cap outside every cone. Slower than EVERY rival.
+  ACCEL: 95,                   // px/s^2 - automatic throttle
   BRAKE: 220,                  // px/s^2
-  COAST_DRAG: 60,              // px/s^2
   STEER_RATE: 165,             // deg/s
   LAP_LEN: 0,                  // MEASURED at load from the racing-line polyline
-  WAKE_FULL_MS: 1100,          // continuous drafting 0 -> full
-  WAKE_CONE_REACH: [64, 58, 52],   // px behind the rival's tail, lap 1 / 2 / 3
-  WAKE_CONE_HALF_ANGLE: 22,    // deg, rearward from the tail
+  WAKE_FULL_MS: 1000,          // continuous drafting 0 -> full
+  WAKE_CONE_REACH: [72, 68, 64],   // px behind the rival's tail, lap 1 / 2 / 3
+  WAKE_CONE_HALF_ANGLE: 32,    // deg, rearward from the tail
   WAKE_DRAIN: 0.35,            // fraction of full per second, outside every cone
-  SLING_PEAK: 155,             // px/s at t=0
-  SLING_MS: 1000,              // linear decay to PLAYER_MAX => 102.5 px of travel
-  SLING_STEER_FRAC: 0.61,      // steering during a sling (100 deg/s)
+  SLING_PEAK: 170,             // px/s at t=0
+  SLING_MS: 1000,              // linear decay to PLAYER_MAX => 110 px of travel
+  SLING_STEER_FRAC: 0.85,      // steering during a sling (~140 deg/s)
   SPIN_MS: 800,                // wall penalty, rotate in place
   SPIN_IMMUNITY_MS: 500,       // after the spin ends
-  RIVAL_SPEED: [58, 61, 64],   // px/s, per lap — always greater than PLAYER_MAX
+  RIVAL_SPEED: [58, 61, 64],   // px/s, per lap - always greater than PLAYER_MAX
   RIVAL_OFFSETS: [-8, 0, 8],   // constant lateral offset, px
   GRID_S: [122, 96, 70, 36],   // rivals 1st/2nd/3rd then the player, just past the line
   POSITION_POINTS: 250,        // new-best rank only
@@ -464,7 +468,7 @@ function drawCar(atlas, x, y, h) {
 /* =========================================================================
    Game state
    ========================================================================= */
-var STATE = { TITLE: 0, RACE: 1, RESULT: 2 };
+var STATE = { TITLE: 0, RACE: 1, RESULT: 2, PAUSED: 3 };
 var state = STATE.TITLE;
 
 var score = 0, hiScore = 0, newRecord = false, won = false;
@@ -477,10 +481,10 @@ var banner = null, hint = null, pop = null;
 // key-up then key-down. One mechanism, not two — implementing a pre-full buffer as well would fire twice.
 var spacePress = 0, spaceUsed = 0;
 var slingLatch = false;   // strict mode rejects an implicit global; SPACE needs this latch
-var draftingAny = false;
+var draftingAny = false, draftingIdx = -1;
 var particles = [];
 var outOfCone = 0;
-var hintShownCone = false, hintShownStraight = false;
+var hintShownCone = false, hintShownFull = false;
 
 try {
   var stored = localStorage.getItem('slingshot.hiscore');
@@ -491,49 +495,97 @@ try {
 } catch (e) { /* a corrupt or absent value must not block the first frame */ }
 
 /* ---------- input (UX §5): preventDefault, standing SPACE request, blur-clear ---------- */
-var keys = { up: false, down: false, left: false, right: false, space: false };
+var keys = { up: false, down: false, left: false, right: false, space: false, enter: false };
+
+function actionHeld() { return keys.space || keys.enter; }
+
+function isSpaceKey(e) {
+  return e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar' || e.key === 'Space';
+}
+function isEnterKey(e) {
+  return e.code === 'Enter' || e.code === 'NumpadEnter' || e.key === 'Enter';
+}
+function isPauseKey(e) {
+  return e.code === 'KeyP' || e.key === 'p' || e.key === 'P';
+}
+function isRestartKey(e) {
+  return e.code === 'KeyR' || e.key === 'r' || e.key === 'R';
+}
+function dirKey(e) {
+  var c = e.code, k = e.key;
+  if (c === 'ArrowUp' || c === 'KeyW' || k === 'ArrowUp' || k === 'w' || k === 'W') return 'up';
+  if (c === 'ArrowDown' || c === 'KeyS' || k === 'ArrowDown' || k === 's' || k === 'S') return 'down';
+  if (c === 'ArrowLeft' || c === 'KeyA' || k === 'ArrowLeft' || k === 'a' || k === 'A') return 'left';
+  if (c === 'ArrowRight' || c === 'KeyD' || k === 'ArrowRight' || k === 'd' || k === 'D') return 'right';
+  return null;
+}
+
+function pauseRace() {
+  if (state !== STATE.RACE) return;
+  state = STATE.PAUSED;
+  clearKeys();
+}
+function resumeRace() {
+  if (state !== STATE.PAUSED) return;
+  state = STATE.RACE;
+  slingLatch = actionHeld();   // a held resume key never auto-fires SLING
+}
 
 function onKeyDown(e) {
-  var k = e.key;
-  if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight' ||
-      k === ' ' || k === 'Spacebar' || k === 'Space') {
-    e.preventDefault();
+  var dir = dirKey(e);
+  if (dir) {
+    if (e.preventDefault) e.preventDefault();
+    keys[dir] = true;
+    return;
   }
-  if (k === 'ArrowUp') keys.up = true;
-  else if (k === 'ArrowDown') keys.down = true;
-  else if (k === 'ArrowLeft') keys.left = true;
-  else if (k === 'ArrowRight') keys.right = true;
-  else if (k === ' ' || k === 'Spacebar' || k === 'Space') {
-    if (!keys.space) {
-      keys.space = true;
-      if (state === STATE.TITLE) startRace();
-      else if (state === STATE.RESULT && resultT >= 0.5) startRace();
-    }
+  if (isSpaceKey(e) || isEnterKey(e)) {
+    if (e.preventDefault) e.preventDefault();
+    var first = isSpaceKey(e) ? !keys.space : !keys.enter;
+    if (isSpaceKey(e)) keys.space = true; else keys.enter = true;
+    if (!first || e.repeat) return;
+    if (state === STATE.TITLE) startRace();
+    else if (state === STATE.RESULT) startRace();
+    else if (state === STATE.PAUSED) resumeRace();
+    return;
+  }
+  if (isPauseKey(e)) {
+    if (e.preventDefault) e.preventDefault();
+    if (e.repeat) return;
+    if (state === STATE.RACE) pauseRace();
+    else if (state === STATE.PAUSED) resumeRace();
+    return;
+  }
+  if (isRestartKey(e)) {
+    if (e.preventDefault) e.preventDefault();
+    if (e.repeat) return;
+    if (state === STATE.RACE || state === STATE.PAUSED || state === STATE.RESULT) startRace();
   }
 }
 
 function onKeyUp(e) {
-  var k = e.key;
-  if (k === 'ArrowUp') keys.up = false;
-  else if (k === 'ArrowDown') keys.down = false;
-  else if (k === 'ArrowLeft') keys.left = false;
-  else if (k === 'ArrowRight') keys.right = false;
-  else if (k === ' ' || k === 'Spacebar' || k === 'Space') {
-    keys.space = false;
-    slingLatch = false;   // a second sling needs key-up then key-down
-  }
+  var dir = dirKey(e);
+  if (dir) { keys[dir] = false; return; }
+  if (isSpaceKey(e)) keys.space = false;
+  else if (isEnterKey(e)) keys.enter = false;
+  if (!actionHeld()) slingLatch = false;   // a second sling needs key-up then key-down
 }
 
 window.addEventListener('keydown', onKeyDown);
 window.addEventListener('keyup', onKeyUp);
 
 function clearKeys() {
-  keys.up = keys.down = keys.left = keys.right = keys.space = false;
+  keys.up = keys.down = keys.left = keys.right = keys.space = keys.enter = false;
   slingLatch = false;
 }
-window.addEventListener('blur', clearKeys);
+window.addEventListener('blur', function () {
+  clearKeys();
+  if (state === STATE.RACE) pauseRace();
+});
 document.addEventListener('visibilitychange', function () {
-  if (document.hidden) clearKeys();
+  if (document.hidden) {
+    clearKeys();
+    if (state === STATE.RACE) pauseRace();
+  }
 });
 if (cv.focus) { try { cv.focus(); } catch (e) {} }
 
@@ -556,13 +608,14 @@ function startRace() {
   resultT = 0;
   banner = null;
   pop = null;
-  hint = { text: 'SPACE SLINGS AT FULL WAKE', color: C.BONE, t: 8, kind: 'space' };
+  hint = { text: 'STAY BEHIND A RIVAL TO CHARGE', color: C.BONE, t: 4, kind: 'charge' };
   hintShownCone = false;
-  hintShownStraight = false;
+  hintShownFull = false;
   outOfCone = 0;
-  slingLatch = keys.space;   // a SPACE already held from the previous state never auto-fires
+  slingLatch = actionHeld();   // a held start key never auto-fires SLING
   particles = [];
   draftingAny = false;
+  draftingIdx = -1;
 
   rivals = [];
   for (var i = 0; i < 3; i++) {
@@ -656,6 +709,9 @@ function onLineCross() {
   score += TUNE.LAP_POINTS;
   addPop('+1000');
   if (player.lap >= TUNE.LAPS) {
+    // Count the final lap as completed BEFORE ranking the finish, otherwise every
+    // rival still on lap 3 would look a full lap ahead of the player.
+    player.lap++;
     finishRace();
     return;
   }
@@ -693,7 +749,7 @@ function fireSling() {
   player.wake = 0;
   player.stretchT = 0.040;
   slingLatch = true;                       // once per press
-  if (hint && hint.kind === 'space') hint = null;
+  hint = null;
 }
 
 function spawnParticles(x, y) {
@@ -708,6 +764,7 @@ function spawnParticles(x, y) {
    Fixed-step update. Determinism matters: rivals + ranking must be reproducible.
    ========================================================================= */
 function update(dt) {
+  if (state === STATE.PAUSED) return;
   if (player && player.stretchT > 0) player.stretchT -= dt;
   for (var i = particles.length - 1; i >= 0; i--) {
     var pt = particles[i];
@@ -737,7 +794,12 @@ function update(dt) {
     player.spinH += dt * (2 * Math.PI * 2) / (TUNE.SPIN_MS / 1000);  // 2 turns in 800 ms
     if (player.spin <= 0) {
       player.spin = 0;
-      player.h = player.spinH;
+      // Recover on the racing line facing forward, so a wall hit can never
+      // leave a new player pinned against the barrier.
+      var back = posAtS(nearestS(player.x, player.y));
+      player.x = back.x;
+      player.y = back.y;
+      player.h = Math.atan2(back.ty, back.tx);
       player.speed = TUNE.PLAYER_MAX * 0.25;
       player.immune = TUNE.SPIN_IMMUNITY_MS / 1000;
     }
@@ -751,6 +813,7 @@ function update(dt) {
     if (d >= 0 && d < bestDepth) { bestDepth = d; drafted = ci; }
   }
   draftingAny = (drafted >= 0);
+  draftingIdx = drafted;
 
   var cap = TUNE.PLAYER_MAX;
   if (player.spin <= 0) {
@@ -768,8 +831,8 @@ function update(dt) {
     }
   }
 
-  // ---- SPACE is a standing request: the first step where WAKE = 1 fires it ----
-  if (keys.space && !slingLatch && player.wake >= 1 && player.spin <= 0 && !player.slinging) {
+  // ---- SPACE / ENTER is a standing request: fires the first step where WAKE = 1 ----
+  if (actionHeld() && !slingLatch && player.wake >= 1 && player.spin <= 0 && !player.slinging) {
     fireSling();
   }
 
@@ -785,9 +848,9 @@ function update(dt) {
         player.speed = TUNE.SLING_PEAK + (TUNE.PLAYER_MAX - TUNE.SLING_PEAK) * f;
       }
     } else {
-      if (keys.up) player.speed = Math.min(cap, player.speed + TUNE.ACCEL * dt);
-      else player.speed = Math.max(0, player.speed - TUNE.COAST_DRAG * dt);
+      // Auto-throttle keeps the car rolling at the slow base cap; Down / S brakes.
       if (keys.down) player.speed = Math.max(0, player.speed - TUNE.BRAKE * dt);
+      else player.speed = Math.min(cap, player.speed + TUNE.ACCEL * dt);
       if (player.speed > cap) player.speed = cap;
     }
 
@@ -833,8 +896,7 @@ function update(dt) {
       player.checkpoint = false;
     }
   } else if (prevS < TUNE.LAP_LEN * 0.25 && sNow > TUNE.LAP_LEN * 0.75) {
-    // reverse crossing: no credit, and it costs the lap it was trying to steal
-    if (player.lap > 1) player.lap--;
+    // reverse crossing: no credit, and no lap is added or stolen
     player.checkpoint = false;
   }
 
@@ -848,37 +910,45 @@ function update(dt) {
   }
 
   // ---- two triggered hints, once per run ----
-  if (!hintShownCone && outOfCone > 3) {
-    hint = { text: 'GET BEHIND A CAR', color: C.BONE, t: 2.5, kind: 'cone' };
+  if (!hintShownCone && outOfCone > 2.5) {
+    hint = { text: 'STAY BEHIND A RIVAL TO CHARGE', color: C.BONE, t: 2.5, kind: 'cone' };
     hintShownCone = true;
   }
-  if (!hintShownStraight && player.wake >= 1) {
-    var ts = posAtS(sNow);
-    var onStraight = Math.abs(ts.tx) > 0.95 || Math.abs(ts.ty) > 0.95;
-    if (!onStraight) {
-      hint = { text: 'SLING ON THE STRAIGHT', color: C.BONE, t: 1.5, kind: 'straight' };
-      hintShownStraight = true;
-    }
+  if (!hintShownFull && player.wake >= 1) {
+    hint = { text: 'PRESS SPACE OR ENTER TO SLING', color: C.GOLD, t: 2.5, kind: 'space' };
+    hintShownFull = true;
   }
 }
 
 /* =========================================================================
    Draw
    ========================================================================= */
-function drawChevrons(r) {
+function drawChevrons(r, idx) {
   var lapIdx = Math.min(r.lap, TUNE.LAPS) - 1;
   var reach = TUNE.WAKE_CONE_REACH[lapIdx];
   var fx = Math.cos(r.h), fy = Math.sin(r.h);
   var nx = -fy, ny = fx;
   var tailX = r.x - fx * 6, tailY = r.y - fy * 6;
-  ctx.fillStyle = draftingAny ? C.GOLD : C.KERB;   // GOLD only ever BENEATH a car
-  var fr = [0.25, 0.55, 0.85];
+  var active = draftingAny && idx === draftingIdx;
+  ctx.fillStyle = active ? C.GOLD : C.KERB;   // GOLD only ever BENEATH a car
+  var slope = Math.tan(TUNE.WAKE_CONE_HALF_ANGLE * DEG);
+
+  // Dotted cone edges show the real drafting width behind each rival.
+  for (var d = 6; d <= reach; d += 3) {
+    var w = Math.round(d * slope);
+    ctx.fillRect(Math.round(tailX - fx * d + nx * w), Math.round(tailY - fy * d + ny * w), 1, 1);
+    ctx.fillRect(Math.round(tailX - fx * d - nx * w), Math.round(tailY - fy * d - ny * w), 1, 1);
+  }
+
+  // Three chevrons point into the wake.
+  var fr = [0.22, 0.50, 0.78];
+  var span = Math.max(6, Math.round(reach * 0.16));
   for (var j = 0; j < 3; j++) {
     var dd = reach * fr[j];
     var ax = tailX - fx * dd, ay = tailY - fy * dd;
-    for (var k = 1; k <= 12; k++) {
+    for (var k = 1; k <= span; k++) {
       var bx = ax - fx * k, by = ay - fy * k;
-      var off = k / 3;                               // 1 px lateral per 3 px rearward (18.4 deg)
+      var off = k * slope * 0.75;
       ctx.fillRect(Math.round(bx + nx * off), Math.round(by + ny * off), 1, 1);
       ctx.fillRect(Math.round(bx - nx * off), Math.round(by - ny * off), 1, 1);
     }
@@ -901,6 +971,7 @@ function drawGauge() {
   ctx.fillRect(gx + 1, gy + 1, gw - 2, gh - 2);
 
   var full = player.wake >= 1;
+  text('WAKE', gx, gy - 9, 1, (full || draftingAny) ? C.GOLD : C.KERB, 'left');
   var fillW = Math.round((gw - 2) * Math.min(1, player.wake));
   if (fillW > 0) {
     ctx.fillStyle = C.GOLD;
@@ -925,7 +996,7 @@ function drawRace() {
   ctx.drawImage(finalLap ? trackFinal : trackNormal, 0, 0);
 
   var i;
-  for (i = 0; i < rivals.length; i++) drawChevrons(rivals[i]);
+  for (i = 0; i < rivals.length; i++) drawChevrons(rivals[i], i);
   for (i = 0; i < rivals.length; i++) drawCar(atlasRival, rivals[i].x, rivals[i].y, rivals[i].h);
 
   var drawH = player.h;
@@ -951,6 +1022,10 @@ function drawRace() {
     text(banner.text, 160, 231, 1, banner.color, 'center');
   } else if (hint) {
     text(hint.text, 160, 231, 1, hint.color, 'center');
+  } else if (player.spin > 0) {
+    text('SPIN OUT - REJOINING THE TRACK', 160, 231, 1, C.REDLINE, 'center');
+  } else if (player.wake >= 1 && !player.slinging) {
+    text('PRESS SPACE OR ENTER TO SLING', 160, 231, 1, C.GOLD, 'center');
   } else {
     text('SCORE ' + pad5(score), 6, 231, 1, C.BONE, 'left');
     text('HI-SCORE ' + pad5(hiScore), 314, 231, 1, C.BONE, 'right');
@@ -968,31 +1043,48 @@ function drawRace() {
 function drawTitle() {
   ctx.fillStyle = C.VOID;
   ctx.fillRect(0, 0, 320, 240);
-  text('SLINGSHOT', 160, 40, 3, C.YOU, 'center');
-  text('THROTTLE IS TOO SLOW', 160, 76, 2, C.BONE, 'center');
-  text('DRAFT A RIVAL TO CHARGE', 160, 94, 2, C.BONE, 'center');
-  text('SPACE SLINGS AT FULL WAKE', 160, 112, 2, C.BONE, 'center');
-  text('ARROWS DRIVE - DOWN BRAKES', 160, 134, 2, C.BONE, 'center');
-  text('PRESS SPACE', 160, 158, 3, C.BONE, 'center');
-  text('HI-SCORE ' + pad5(hiScore), 160, 188, 2, C.BONE, 'center');
-  text('\u00A9 198X SHARPMIND', 160, 210, 1, C.KERB, 'center');
+  text('SLINGSHOT', 160, 24, 3, C.YOU, 'center');
+  text('THROTTLE IS TOO SLOW', 160, 54, 2, C.BONE, 'center');
+  text('DRAFT A GOLD WAKE TO FILL', 160, 72, 2, C.BONE, 'center');
+  text('SLING AT FULL WAKE', 160, 90, 2, C.GOLD, 'center');
+  text('AUTO GAS - ARROWS STEER', 160, 114, 2, C.BONE, 'center');
+  text('DOWN BRAKES - WASD STEERS', 160, 132, 2, C.BONE, 'center');
+  text('P PAUSE - R RESTART - ENTER ALSO SLINGS', 160, 156, 1, C.BONE, 'center');
+  text('PRESS SPACE', 160, 166, 3, C.BONE, 'center');
+  text('OR ENTER TO START', 160, 190, 2, C.BONE, 'center');
+  text('HI-SCORE ' + pad5(hiScore), 160, 208, 2, C.BONE, 'center');
+  text('\u00A9 198X SHARPMIND', 160, 228, 1, C.KERB, 'center');
+}
+
+function drawPause() {
+  ctx.fillStyle = C.VOID;
+  ctx.fillRect(0, 0, 320, 240);
+  text('PAUSED', 160, 48, 3, C.YOU, 'center');
+  text('SPACE OR ENTER - SLING', 160, 96, 2, C.GOLD, 'center');
+  text('P OR ENTER TO RESUME', 160, 116, 2, C.BONE, 'center');
+  text('R TO RESTART', 160, 136, 2, C.BONE, 'center');
+  text('ARROWS/WASD STEER - DOWN BRAKES - AUTO GAS', 160, 170, 1, C.BONE, 'center');
+  text('STAY BEHIND A RIVAL TO CHARGE', 160, 184, 1, C.BONE, 'center');
+  text('SPACE OR ENTER SLINGS AT FULL WAKE', 160, 198, 1, C.BONE, 'center');
 }
 
 function drawResult() {
   ctx.fillStyle = C.VOID;
   ctx.fillRect(0, 0, 320, 240);
-  // fixed y rhythm, one text per y, nothing below y 200 (cycle-1 D1 fix)
-  text(won ? '1ST AT THE LINE' : 'GAME OVER', 160, 60, 3, won ? C.BONE : C.REDLINE, 'center');
-  text('SCORE ' + pad5(score), 160, 96, 2, C.BONE, 'center');
-  text('HI-SCORE ' + pad5(hiScore), 160, 114, 2, C.BONE, 'center');
-  if (newRecord) text('NEW HI-SCORE', 160, 132, 2, C.GOLD, 'center');
-  text('PRESS SPACE', 160, 160, 3, C.BONE, 'center');
+  text(won ? '1ST AT THE LINE' : 'GAME OVER', 160, 48, 3, won ? C.BONE : C.REDLINE, 'center');
+  text('FINISHED ' + ORDINAL[player.rank - 1], 160, 88, 2, C.BONE, 'center');
+  text('SCORE ' + pad5(score), 160, 108, 2, C.BONE, 'center');
+  text('HI-SCORE ' + pad5(hiScore), 160, 126, 2, C.BONE, 'center');
+  if (newRecord) text('NEW HI-SCORE', 160, 144, 2, C.GOLD, 'center');
+  text('SPACE OR ENTER TO RETRY', 160, 172, 2, C.BONE, 'center');
+  text('R RESTARTS - P PAUSES IN RACE', 160, 204, 1, C.BONE, 'center');
 }
 
 function draw() {
   ctx.imageSmoothingEnabled = false;
   if (state === STATE.TITLE) drawTitle();
   else if (state === STATE.RACE) drawRace();
+  else if (state === STATE.PAUSED) drawPause();
   else drawResult();
 }
 

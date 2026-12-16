@@ -42,3 +42,12 @@ Locked loop: throttle alone (50 px/s) is slower than all three rivals (58/61/64)
 3. **Three one-line rulings:** lives = **no** (keep the 0.8 s spin — recommend yes); laps = **3** (~36–40 s) **or 5** (~60–90 s); name clearance = **defer** until something is public.
 
 **Recommendation:** approve the publish write and append, run the playtest, fix only the rendering path if it fails, and add no third game until SLINGSHOT is play-tested **and** in the catalogue.
+---
+
+## Post fix - playability
+
+- **Win condition fixed:** the finish rank now counts the completed third lap before comparing progress. Previously every rival still on lap 3 ranked ahead of the player, so winning was impossible; the result is now correct and 1st place awards the 5000 win bonus.
+- **Auto gas:** the car keeps rolling at the slow base cap; arrows or WASD steer and Down/S brakes. A new player no longer has to discover that Up must be held.
+- **Clear wake feedback:** wider gold drafting cone (32 deg), reach 72/68/64 px, 1000 ms charge, `WAKE` label on the meter, only the active wake turns gold, and a persistent `PRESS SPACE OR ENTER TO SLING` prompt when full. Title, pause, result and in-race hints list the real controls.
+- **Forgiving sling and walls:** sling peak 170 px/s, 0.85 steering during the sling; a wall spin now recovers on the racing line facing forward. Reverse line crossings no longer steal a lap.
+- **Control contract:** Space/Enter start, restart and sling at full wake; Enter also slings; P pauses and resumes; R restarts; arrows or WASD steer. Console clean; a deterministic 3-lap autopilot wins 1st with 8750 points.
