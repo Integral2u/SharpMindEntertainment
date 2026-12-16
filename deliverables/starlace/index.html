@@ -596,9 +596,11 @@ function drawFx(){
   ctx.globalAlpha=1;
 }
 
-/* the FLYER: a rear-view wireframe interceptor. The cockpit centre is the
-   aim point; the hull banks with horizontal velocity and the engines flare
-   with the current level. The exhaust sits behind the hull. */
+/* the FLYER: a rear-view wireframe interceptor. We look at the ship from behind
+   and slightly above: twin round engine nozzles face the camera, canted tail
+   fins and wingtip fins rise up the screen, and the cockpit bubble sits high on
+   the forward fuselage. The hull banks with horizontal velocity and the engines
+   flare with the current level. The exhaust trails back toward the camera. */
 function drawShip(){
   var ppu=TUNE.K/TUNE.camDepth;
   var sx=VPX+ppu*run.Xs, sy=VPY+ppu*run.Ys;
@@ -627,37 +629,83 @@ function drawShip(){
     if(fill){ ctx.fillStyle=fill; ctx.fill(); }
     ctx.stroke(); ctx.globalAlpha=1;
   }
+  function ring(cx,cy,r,col,w,alpha,fill){
+    var p=px(cx,cy);
+    ctx.globalAlpha=alpha===undefined?1:alpha;
+    ctx.beginPath(); ctx.arc(X(p[0]),Y(p[1]),SC(r),0,Math.PI*2);
+    if(fill){ ctx.fillStyle=fill; ctx.fill(); }
+    if(w>0){ ctx.strokeStyle=col; ctx.lineWidth=SC(w); ctx.stroke(); }
+    ctx.globalAlpha=1;
+  }
 
   ctx.lineJoin="round"; ctx.lineCap="round";
 
-  /* engine glow, behind the hull */
-  var flame=10+8*thrust;
-  line([-8,9],[-8,9+flame],AMBER,2,0.9);
-  line([8,9],[8,9+flame],AMBER,2,0.9);
-  line([-8,9],[-8,9+flame*0.55],WHITE,1,0.9);
-  line([8,9],[8,9+flame*0.55],WHITE,1,0.9);
-  ctx.globalAlpha=0.35; ctx.fillStyle=AMBER;
-  ctx.beginPath(); ctx.arc(X(px(-8,10)[0]),Y(px(-8,10)[1]),SC(3),0,Math.PI*2); ctx.fill();
-  ctx.beginPath(); ctx.arc(X(px(8,10)[0]),Y(px(8,10)[1]),SC(3),0,Math.PI*2); ctx.fill();
-  ctx.globalAlpha=1;
+  var ex=8.5, ey=7.5, er=4.3;
+  var flame=9+7*thrust;
 
-  /* swept wings, wingtip fins and twin nacelles */
-  poly([[-4,-3],[-23,3],[-19,9],[-6,7]],WHITE,2,1);
-  poly([[4,-3],[23,3],[19,9],[6,7]],WHITE,2,1);
-  poly([[-23,3],[-20,-3],[-16,0]],CYAN,1.4,0.9);
-  poly([[23,3],[20,-3],[16,0]],CYAN,1.4,0.9);
-  poly([[-11,5],[-6,5],[-6,11],[-11,11]],WHITE,1.6,1);
-  poly([[6,5],[11,5],[11,11],[6,11]],WHITE,1.6,1);
-  line([-9,10],[-9,13],AMBER,1.6,0.9);
-  line([9,10],[9,13],AMBER,1.6,0.9);
+  /* twin exhaust plumes trail back toward the camera, behind the hull */
+  var side, x;
+  for(side=-1;side<=1;side+=2){
+    x=side*ex;
+    line([x-2.6,11.6],[x-1.1,11.6+flame],AMBER,2,0.85);
+    line([x+2.6,11.6],[x+1.1,11.6+flame],AMBER,2,0.85);
+    line([x,11.6],[x,11.6+flame*0.85],WHITE,1.3,0.9);
+    line([x-1.9,11.6+flame*0.36],[x+1.9,11.6+flame*0.36],AMBER,1,0.5);
+    line([x-1.3,11.6+flame*0.66],[x+1.3,11.6+flame*0.66],AMBER,1,0.4);
+  }
 
-  /* central fuselage, canopy and spine */
-  poly([[0,-19],[5,-9],[5,7],[-5,7],[-5,-9]],WHITE,2,1);
-  poly([[0,-8],[-3,-3],[0,1],[3,-3]],CYAN,1.4,0.95);
-  line([0,-19],[0,7],WHITE,1.2,0.85);
-  line([-5,5],[5,5],WHITE,1,0.7);
-  line([-5,0],[-4,6],WHITE,1,0.6);
-  line([5,0],[4,6],WHITE,1,0.6);
+  /* swept wings seen from behind: near roots are taller, far tips rise */
+  poly([[-6,-2],[-29,-7],[-30,-2],[-8,8]],WHITE,2,1);
+  poly([[6,-2],[29,-7],[30,-2],[8,8]],WHITE,2,1);
+  line([-10,2],[-27,-3.4],WHITE,1,0.55);
+  line([10,2],[27,-3.4],WHITE,1,0.55);
+  line([-8,8],[-8,11],WHITE,1,0.55);
+  line([8,8],[8,11],WHITE,1,0.55);
+
+  /* vertical wingtip fins: the strongest rear-view cue */
+  poly([[-28.5,-6.5],[-31,-15],[-26,-8]],CYAN,1.4,0.95);
+  poly([[28.5,-6.5],[31,-15],[26,-8]],CYAN,1.4,0.95);
+  line([-31,-15],[-30,-2],CYAN,1,0.55);
+  line([31,-15],[30,-2],CYAN,1,0.55);
+
+  /* canted twin tail fins framing the fuselage */
+  poly([[-5,0],[-8.5,1.5],[-15,-11],[-12,-12]],WHITE,1.8,0.95);
+  poly([[5,0],[8.5,1.5],[15,-11],[12,-12]],WHITE,1.8,0.95);
+  line([-9.5,-1],[-13.5,-9.5],CYAN,1,0.7);
+  line([9.5,-1],[13.5,-9.5],CYAN,1,0.7);
+
+  /* twin engine nacelles wrapped around rear-facing nozzles */
+  for(side=-1;side<=1;side+=2){
+    poly([[side*4.5,1],[side*12.4,1],[side*13.1,7.5],[side*11.4,12],
+          [side*5.6,12],[side*3.9,7.5]],WHITE,1.6,0.9);
+  }
+
+  /* central fuselage, dorsal spine and rear deck */
+  poly([[0,-24],[2.6,-18],[3.6,-12],[4.8,-5],[5,2],[4,8],[2,11],[0,12],
+        [-2,11],[-4,8],[-5,2],[-4.8,-5],[-3.6,-12],[-2.6,-18]],WHITE,2,1);
+  line([0,-16],[0,10],WHITE,1.2,0.7);
+  line([-4.8,-4],[-4,8],WHITE,1,0.55);
+  line([4.8,-4],[4,8],WHITE,1,0.55);
+  line([-4,8],[4,8],WHITE,1,0.6);
+  line([-3,4],[3,4],WHITE,1,0.4);
+
+  /* faceted cockpit bubble on the forward fuselage */
+  poly([[0,-19],[-2.6,-16],[-3.6,-12],[-2.4,-8],[2.4,-8],[3.6,-12],[2.6,-16]],
+       CYAN,1.6,0.95);
+  line([0,-19],[0,-8],CYAN,1,0.65);
+  line([-3.2,-12],[3.2,-12],CYAN,1,0.55);
+
+  /* rear-facing round engine nozzles: glow, outer ring, vanes, hot core */
+  for(side=-1;side<=1;side+=2){
+    x=side*ex;
+    ring(x,ey,er+2.0,AMBER,0,0.18,AMBER);
+    ring(x,ey,er,WHITE,2,1);
+    ring(x,ey,er*0.64,AMBER,1.5,0.95);
+    line([x-er*0.86,ey],[x+er*0.86,ey],WHITE,1,0.5);
+    line([x,ey-er*0.86],[x,ey+er*0.86],WHITE,1,0.5);
+    ring(x,ey,1.35,"",0,1,AMBER);
+    ring(x,ey,0.62,"",0,1,WHITE);
+  }
 
   ctx.lineJoin="miter"; ctx.lineCap="butt";
 }

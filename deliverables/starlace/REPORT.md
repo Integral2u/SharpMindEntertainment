@@ -61,3 +61,10 @@ Before anything is written to `Repository/`:
 - **Vertical movement:** arrows/WASD move both axes. Ring passes are radial, and the top/bottom tunnel walls now count as contact.
 - **Rear-view flyer:** replaced the triangle with a wireframe interceptor (fuselage, cockpit, swept wings, twin engines). The hull banks with horizontal velocity and the engine flare grows with the level.
 - **Verified:** starts on Enter, moves up/down/left/right, reaches LEVEL 2 on ring 10, console clean.
+
+---
+
+## Post update 3
+
+- **Ship redrawn from behind:** the flyer now shows twin round engine nozzles facing the camera with glowing cores and exhaust plumes trailing back, canted tail fins and wingtip fins rising up the screen, and a cyan cockpit bubble on the forward fuselage. The plan-view triangle/interceptor silhouette is gone; banking and level-based engine flare still apply.
+- **Verified:** title, start with Enter/Space, steering, ring scoring and console clean.
