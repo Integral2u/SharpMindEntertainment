@@ -1,0 +1,1036 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SPLICE - CUT THE WEAVE</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0b12;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center;touch-action:none}
+  canvas{display:block;background:#0b0b12;image-rendering:pixelated;image-rendering:crisp-edges;outline:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="320" height="400"></canvas>
+<script>
+"use strict";
+/* ============================================================================
+SPLICE - CUT THE WEAVE  (cabinet 05, SharpMind Entertainment)
+One canvas, one loop, one verb: CUT.
+
+Concept  : Artifacts/81d5439ca510/unit-ideation/role-concept.md, role-world.md
+Numbers  : Artifacts/81d5439ca510/unit-design/role-systems.md
+Interface: Artifacts/81d5439ca510/unit-design/role-ux.md
+Drawing  : Artifacts/81d5439ca510/unit-art/role-art-2d.md
+
+THE LOOP: every fighter in the formation is fused to one partner by a live BOND
+conduit. Shoot one half and the survivor snaps LOOSE as an enraged MAGMA diver.
+Read the weave -> choose which half to cut -> shoot the freed diver -> clear the
+wave. 5 attack waves + the ANCHOR flagship, 3 lives, one credited run.
+
+CONTROLS (SharpMind Arcade map in brackets)
+  MOVE    left/right arrows or A/D     [D-pad / left stick]
+  FIRE    Space, hold or tap           [pad A]
+  START   Space or Enter               [pad A / B / Start]
+  PAUSE   P                            [pad Y]
+  RESTART R                            [pad X]
+
+FLAGGED DEVIATIONS from the written specs (deliberate, never silent):
+1. Lattice columns use the ART origin x = 62 + 28*c (art 11.1), not systems' 48.
+2. Strafe descend / return are SPEED-based (300 px/s down, 420 px/s back up)
+   instead of a flat 0.5 s / 0.7 s. A flat 0.5 s from row 0 is a 608 px/s drop -
+   ten pixels a frame, unreadable. Cost is ~0.2 s of extra strafe time.
+3. A diver that wraps (EXIT) re-enters its slot through the same top-edge entry
+   used by the attack waves, 0.45 s, instead of teleporting into place.
+4. A LONE re-dives on its own timer (1.5-3.0 s) through the normal telegraph and
+   the normal loose cap; systems only says a LONE "may dive again".
+5. The wave-1 teach cue (ux 3.4) shows once per RUN, not once per session.
+6. ANCHOR "intact escort" is read as BOTH members of that pair alive; one death
+   breaks that weave. A re-knit restores invulnerability until the new pair
+   breaks; dimmed cores stay dim (systems 4a).
+7. Strafe descend/return velocity is high and a strafer keeps strafing if its
+   partner dies; it frees (LOOSE) the moment it is back in its slot.
+
+
+QA FIXES (browser playtest of this prototype, 2026-12-19):
+8. STRAFE_SPEED 175 -> 100 and the lane sweep turns back at x = 40 / 280.
+9. ANCHOR: the exposed hull lets a shot through unless it meets a live core.
+   Before, every shot was consumed at y=112, ten px short of the core box,
+   so no core could be hit and WIN was unreachable.
+========================================================================== */
+
+(function(){
+
+/* ---- the 8 inks, one job each (art 3). No ninth ink, ever. ---- */
+var VOID="#0b0b12", GRID="#323a5c", BOLT="#fff1c2", BOND="#38f0d0",
+    EMBER="#ff7c1f", MAGMA="#c2203c", DUSK="#6a4fa8", MIST="#9aa6c9";
+
+/* ---- one tunables block, on purpose (systems 2) ---- */
+var TUNE={
+  W:320, H:400,
+  LANE_Y:372, COL_X0:62, COL_DX:28, ROW_Y:[68,100,132],
+  LIVES:3,
+  PLAYER_SPEED:140, PLAYER_MINX:16, PLAYER_MAXX:304,
+  FIRE_INTERVAL:0.20, BULLET_SPEED:420, BULLETS_MAX:4,
+  RESPAWN_TIME:1.2, RESPAWN_INVULN:1.0,
+  CLEAN_CUT_WINDOW:1.5,
+  DIVE_LEAD:0.35,
+  STRAFE_SPEED:100, STRAFE_DESCEND:300, STRAFE_RETURN:420,
+  WAVE_ANTI_STALL:40,
+  ANCHOR_EXPOSURE:8,
+  RESULTS_INPUT_LOCK:0.5,
+  ENTRY_TIME:0.5, ENTRY_STAGGER:0.12, WRAP_TIME:0.4, LONE_ENTRY:0.45,
+  LONE_REDIVE_MIN:1.5, LONE_REDIVE_MAX:3.0,
+  HI_KEY:"sharpmind.splice.hi"
+};
+
+/* ---- wave table (systems 4). Dive pressure rises every wave. ---- */
+var WAVES=[
+  {name:"FIRST THREAD",  twins:6,  strafeEvery:3.6, maxStrafers:1, looseCap:2, dMin:0.90, dMax:1.50, tele:0.80, diveSpeed:130},
+  {name:"TWIN ROW",      twins:7,  strafeEvery:3.1, maxStrafers:2, looseCap:2, dMin:0.70, dMax:1.20, tele:0.70, diveSpeed:145},
+  {name:"CROSS-STITCH",  twins:8,  strafeEvery:2.7, maxStrafers:2, looseCap:3, dMin:0.55, dMax:1.00, tele:0.65, diveSpeed:160},
+  {name:"TIGHT LATTICE", twins:9,  strafeEvery:2.3, maxStrafers:2, looseCap:3, dMin:0.45, dMax:0.85, tele:0.60, diveSpeed:175},
+  {name:"THE KNOT",      twins:10, strafeEvery:2.0, maxStrafers:2, looseCap:4, dMin:0.35, dMax:0.70, tele:0.55, diveSpeed:190},
+  {name:"ANCHOR",        twins:4,  strafeEvery:2.4, maxStrafers:2, looseCap:3, dMin:0.50, dMax:0.90, tele:0.60, diveSpeed:175}
+];
+var STEP=1/60;
+
+/* ---- 5x7 pixel font, rect glyphs only (ux 2) ---- */
+var FONTSRC={
+A:".###./#...#/#...#/#####/#...#/#...#/#...#",
+B:"####./#...#/#...#/####./#...#/#...#/####.",
+C:".###./#...#/#..../#..../#..../#...#/.###.",
+D:"####./#...#/#...#/#...#/#...#/#...#/####.",
+E:"#####/#..../#..../####./#..../#..../#####",
+F:"#####/#..../#..../####./#..../#..../#....",
+G:".###./#...#/#..../#.###/#...#/#...#/.###.",
+H:"#...#/#...#/#...#/#####/#...#/#...#/#...#",
+I:"#####/..#../..#../..#../..#../..#../#####",
+J:"..###/...#./...#./...#./...#./#..#./.##..",
+K:"#...#/#..#./#.#../##.../#.#../#..#./#...#",
+L:"#..../#..../#..../#..../#..../#..../#####",
+M:"#...#/##.##/#.#.#/#...#/#...#/#...#/#...#",
+N:"#...#/##..#/#.#.#/#..##/#...#/#...#/#...#",
+O:".###./#...#/#...#/#...#/#...#/#...#/.###.",
+P:"####./#...#/#...#/####./#..../#..../#....",
+Q:".###./#...#/#...#/#...#/#.#.#/#..#./.##.#",
+R:"####./#...#/#...#/####./#.#../#..#./#...#",
+S:".####/#..../#..../.###./....#/....#/####.",
+T:"#####/..#../..#../..#../..#../..#../..#..",
+U:"#...#/#...#/#...#/#...#/#...#/#...#/.###.",
+V:"#...#/#...#/#...#/#...#/#...#/.#.#./..#..",
+W:"#...#/#...#/#...#/#.#.#/#.#.#/##.##/#...#",
+X:"#...#/#...#/.#.#./..#../.#.#./#...#/#...#",
+Y:"#...#/#...#/.#.#./..#../..#../..#../..#..",
+Z:"#####/....#/...#./..#../.#.../#..../#####",
+"0":".###./#...#/#..##/#.#.#/##..#/#...#/.###.",
+"1":"..#../.##../..#../..#../..#../..#../.###.",
+"2":".###./#...#/....#/...#./..#../.#.../#####",
+"3":".###./#...#/....#/..##./....#/#...#/.###.",
+"4":"...#./..##./.#.#./#..#./#####/...#./...#.",
+"5":"#####/#..../####./....#/....#/#...#/.###.",
+"6":".###./#..../#..../####./#...#/#...#/.###.",
+"7":"#####/....#/...#./..#../.#.../.#.../.#...",
+"8":".###./#...#/#...#/.###./#...#/#...#/.###.",
+"9":".###./#...#/#...#/.####/....#/....#/.###.",
+"-":"...../...../...../#####/...../...../.....",
+"/":"....#/....#/...#./..#../.#.../#..../#....",
+":":"...../..#../..#../...../..#../..#../.....",
+"!":"..#../..#../..#../..#../..#../...../..#..",
+"+":"...../..#../..#../#####/..#../..#../.....",
+",":"...../...../...../...../..#../..#../.#...",
+".":"...../...../...../...../...../...../..#..",
+"<":"...#./..#../.#.../#..../.#.../..#../...#.",
+">":".#.../..#../...#./....#/...#./..#../.#...",
+"(":"...#./..#../.#.../.#.../.#.../..#../...#.",
+")":".#.../..#../...#./...#./...#./..#../.#..."
+};
+var FONT={};
+for (var fch in FONTSRC) FONT[fch]=FONTSRC[fch].split("/");
+
+/* ---- polygon rasteriser: crisp 1-px outlines, no anti-aliasing ---- */
+function pointInPoly(px,py,pts){
+  var inside=false, n=pts.length, j=n-1;
+  for (var i=0;i<n;i++){
+    var xi=pts[i][0], yi=pts[i][1], xj=pts[j][0], yj=pts[j][1];
+    if (((yi>py)!==(yj>py)) && (px < (xj-xi)*(py-yi)/(yj-yi)+xi)) inside=!inside;
+    j=i;
+  }
+  return inside;
+}
+function rasterPoly(pts){
+  var minx=1e9,maxx=-1e9,miny=1e9,maxy=-1e9,i;
+  for (i=0;i<pts.length;i++){
+    if(pts[i][0]<minx)minx=pts[i][0]; if(pts[i][0]>maxx)maxx=pts[i][0];
+    if(pts[i][1]<miny)miny=pts[i][1]; if(pts[i][1]>maxy)maxy=pts[i][1];
+  }
+  minx=Math.floor(minx); maxx=Math.ceil(maxx); miny=Math.floor(miny); maxy=Math.ceil(maxy);
+  var inside={};
+  for (var y=miny;y<=maxy;y++) for (var x=minx;x<=maxx;x++){
+    if (pointInPoly(x+0.5,y+0.5,pts)) inside[(x+64)+","+(y+64)]=true;
+  }
+  var fill=[], outline=[];
+  function has(x,y){ return inside[(x+64)+","+(y+64)]===true; }
+  for (var y2=miny;y2<=maxy;y2++) for (var x2=minx;x2<=maxx;x2++){
+    if (!has(x2,y2)) continue;
+    fill.push([x2,y2]);
+    if (!has(x2-1,y2)||!has(x2+1,y2)||!has(x2,y2-1)||!has(x2,y2+1)) outline.push([x2,y2]);
+  }
+  return {fill:fill, outline:outline};
+}
+var CUTTER_POLY  = rasterPoly([[-8,3],[0,-8],[8,3],[4,6],[0,2],[-4,6]]);  /* art 5.1 */
+var FIGHTER_POLY = rasterPoly([[-8,-3],[-4,-7],[4,-7],[8,-3],[0,8]]);     /* art 5.2 */
+
+/* ---- canvas plumbing ---- */
+var cv=document.getElementById("c"), ctx=cv.getContext("2d");
+var stippleCanvas=null;
+function buildStipple(){
+  var o=document.createElement("canvas");
+  o.width=TUNE.W; o.height=TUNE.H;
+  var g=o.getContext("2d");
+  g.fillStyle=VOID;
+  for (var y=0;y<TUNE.H;y+=2) for (var x=0;x<TUNE.W;x+=2) g.fillRect(x,y,1,1);
+  return o;
+}
+function resize(){
+  var iw=window.innerWidth, ih=window.innerHeight;
+  var fit=Math.min((iw-16)/TUNE.W,(ih-16)/TUNE.H);
+  var s=(fit>=1)?Math.min(4,Math.floor(fit)):Math.max(0.4,fit);
+  cv.width=Math.max(1,Math.round(TUNE.W*s));
+  cv.height=Math.max(1,Math.round(TUNE.H*s));
+  cv.style.width=cv.width+"px";
+  cv.style.height=cv.height+"px";
+  ctx.setTransform(cv.width/TUNE.W,0,0,cv.height/TUNE.H,0,0);
+  ctx.imageSmoothingEnabled=false;
+}
+window.addEventListener("resize",resize);
+
+/* ---- tiny draw helpers ---- */
+function rect(x,y,w,h,ink){ ctx.fillStyle=ink; ctx.fillRect(x,y,w,h); }
+function frameRect(x,y,w,h,t,ink){
+  ctx.fillStyle=ink;
+  ctx.fillRect(x,y,w,t); ctx.fillRect(x,y+h-t,w,t);
+  ctx.fillRect(x,y,t,h); ctx.fillRect(x+w-t,y,t,h);
+}
+function thickLine(x0,y0,x1,y1,w,ink){
+  x0=Math.round(x0); y0=Math.round(y0); x1=Math.round(x1); y1=Math.round(y1);
+  var dx=x1-x0, dy=y1-y0, st=Math.max(Math.abs(dx),Math.abs(dy)), off=-Math.floor(w/2);
+  ctx.fillStyle=ink;
+  if (st===0){ ctx.fillRect(x0+off,y0+off,w,w); return; }
+  for (var i=0;i<=st;i++){
+    ctx.fillRect(Math.round(x0+dx*i/st)+off,Math.round(y0+dy*i/st)+off,w,w);
+  }
+}
+function textWidth(str,sc){ return str.length*6*sc-sc; }
+function text(str,x,y,sc,ink,align){
+  var sx=x, w=textWidth(str,sc);
+  if (align==="center") sx=Math.round(x-w/2);
+  else if (align==="right") sx=Math.round(x-w);
+  ctx.fillStyle=ink;
+  for (var i=0;i<str.length;i++){
+    var g=FONT[str.charAt(i)];
+    if (g){
+      for (var r=0;r<7;r++){
+        var row=g[r];
+        for (var c=0;c<5;c++) if (row.charAt(c)==="#") ctx.fillRect(sx+c*sc,y+r*sc,sc,sc);
+      }
+    }
+    sx+=6*sc;
+  }
+}
+function textSegs(segs,x,y,sc,align){
+  var i, total=0;
+  for (i=0;i<segs.length;i++) total+=textWidth(segs[i][0],sc)+sc;
+  total-=sc;
+  var sx=x;
+  if (align==="center") sx=Math.round(x-total/2);
+  else if (align==="right") sx=Math.round(x-total);
+  for (i=0;i<segs.length;i++){
+    text(segs[i][0],sx,y,sc,segs[i][1],"left");
+    sx+=textWidth(segs[i][0],sc)+sc;
+  }
+}
+function pad(n,len){ var s=String(n); while (s.length<len) s="0"+s; return s; }
+function clamp(v,a,b){ return v<a?a:(v>b?b:v); }
+function rnd(a,b){ return a+Math.random()*(b-a); }
+function colx(c){ return TUNE.COL_X0+TUNE.COL_DX*c; }
+function rowy(r){ return TUNE.ROW_Y[r]; }
+function drawPolyP(P,cx,cy,ink){
+  cx=Math.round(cx); cy=Math.round(cy);
+  var i;
+  ctx.fillStyle=VOID;
+  for (i=0;i<P.fill.length;i++) ctx.fillRect(cx+P.fill[i][0],cy+P.fill[i][1],1,1);
+  ctx.fillStyle=ink;
+  for (i=0;i<P.outline.length;i++) ctx.fillRect(cx+P.outline[i][0],cy+P.outline[i][1],1,1);
+}
+
+/* ---- game state ---- */
+var G={
+  state:"TITLE",            /* TITLE | PLAY | PAUSED | WIN | LOSE */
+  score:0, hi:0, lives:TUNE.LIVES, wave:0, wavesCleared:0,
+  time:0, frame:0,
+  fighters:[], pairs:[], pairBreak:[], bullets:[], parts:[], pops:[],
+  anchor:null,
+  player:{x:160,y:TUNE.LANE_Y,vx:0,alive:true,invuln:0,respawn:0,fireCd:0,muzzle:0},
+  banner:null, teachT:0, teachShown:false,
+  entryQueue:[], entryT:0,
+  strafeT:0, strafeSide:1,
+  waveT:0, waveClearing:false, waveGap:0,
+  shakeT:0, inputLock:0, lifeBonus:0, newBest:false
+};
+
+function loadHi(){
+  try{ var v=parseInt(window.localStorage.getItem(TUNE.HI_KEY),10); return (isNaN(v)||v<0)?0:v; }
+  catch(e){ return 0; }
+}
+function saveHi(){
+  try{ window.localStorage.setItem(TUNE.HI_KEY,String(G.hi)); }catch(e){}
+}
+
+/* ---- formation helpers ---- */
+function makeFighter(col,row,pair){
+  return {
+    col:col, row:row, pair:pair, mate:null,
+    x:colx(col), y:rowy(row),
+    st:"WAIT", t:0,
+    loose:false, lone:false, phase:"delay", d:0, tele:0, reDive:0,
+    hit:0, sp:0, sdir:1, sy0:0, descDur:1, retDur:1, sx1:0,
+    path:null, pdur:1
+  };
+}
+function addPair(cell,escort,corner){
+  var id=G.pairs.length;
+  var a=makeFighter(cell.c,cell.r,id), b=makeFighter(cell.c+1,cell.r,id);
+  a.mate=b; b.mate=a;
+  G.pairs.push({id:id,a:a,b:b,escort:!!escort,corner:corner||null,strutBroken:false});
+  G.fighters.push(a,b);
+  G.pairBreak[id]=-999;
+  G.entryQueue.push({a:a,b:b});
+  return id;
+}
+function cellsFor(n){
+  var out=[], order=[1,2,0,3], r,i;
+  for (r=0;r<3;r++) for (i=0;i<4;i++) out.push({c:order[i]*2, r:r});
+  return out.slice(0,n);
+}
+function cornerUsed(x,y){
+  for (var i=0;i<G.pairs.length;i++){
+    var p=G.pairs[i];
+    if (!p.escort || !p.corner) continue;
+    if (p.a.st==="DEAD" && p.b.st==="DEAD") continue;
+    if (p.corner.x===x && p.corner.y===y) return true;
+  }
+  return false;
+}
+function freeCorner(side){
+  var xs=(side==="L")?124:196;
+  if (!cornerUsed(xs,74)) return {x:xs,y:74};
+  return {x:xs,y:118};
+}
+function cellOccupied(c,row){
+  for (var i=0;i<G.fighters.length;i++){
+    var f=G.fighters[i];
+    if (f.st==="DEAD") continue;
+    if (f.row===row && (f.col===c || f.col===c+1)) return true;
+  }
+  return false;
+}
+
+/* ---- wave flow ---- */
+function startWave(i){
+  var W=WAVES[i], k, cs;
+  G.wave=i;
+  G.fighters=[]; G.pairs=[]; G.pairBreak=[]; G.bullets=[]; G.parts=[]; G.pops=[];
+  G.entryQueue=[]; G.entryT=0;
+  G.waveT=0; G.strafeT=W.strafeEvery; G.strafeSide=1;
+  G.waveClearing=false; G.waveGap=0;
+  G.anchor=null;
+  G.banner={ text:(i<5?("WAVE "+(i+1)+" - "+W.name):"ANCHOR"),
+             t:1.0, sc:(i<5?2:3), y:(i<5?196:190) };
+  if (i===5){
+    G.anchor={ cores:[{x:136,y:96,hit:false},{x:160,y:96,hit:false},{x:184,y:96,hit:false}],
+               exposed:false, expT:0, reknitSide:0 };
+    cs=[{c:0,r:0},{c:6,r:0},{c:0,r:2},{c:6,r:2}];
+    var corners=[{x:124,y:74},{x:196,y:74},{x:124,y:118},{x:196,y:118}];
+    for (k=0;k<cs.length;k++) addPair(cs[k],true,corners[k]);
+  } else {
+    cs=cellsFor(W.twins);
+    for (k=0;k<cs.length;k++) addPair(cs[k],false,null);
+  }
+}
+function startRun(){
+  var p=G.player;
+  G.state="PLAY";
+  G.score=0; G.lives=TUNE.LIVES; G.wave=0; G.wavesCleared=0;
+  G.time=0; G.parts=[]; G.pops=[]; G.bullets=[]; G.fighters=[]; G.pairs=[];
+  G.banner=null; G.teachT=0; G.teachShown=false;
+  G.shakeT=0; G.inputLock=0; G.lifeBonus=0; G.newBest=false;
+  p.x=160; p.y=TUNE.LANE_Y; p.vx=0; p.alive=true; p.invuln=0; p.respawn=0;
+  p.fireCd=TUNE.FIRE_INTERVAL;    /* the starting press is consumed (ux 4.1.6) */
+  p.muzzle=0;
+  startWave(0);
+}
+function addScore(n){ G.score+=n; }
+function finishWin(){
+  G.score+=1000;                         /* ANCHOR DOWN */
+  G.lifeBonus=G.lives*250;
+  G.score+=G.lifeBonus;
+  G.wavesCleared=6;
+  G.newBest=G.score>G.hi;
+  if (G.newBest){ G.hi=G.score; saveHi(); }
+  G.anchor=null;
+  G.state="WIN"; G.inputLock=TUNE.RESULTS_INPUT_LOCK;
+}
+function finishLose(){
+  G.newBest=G.score>G.hi;
+  if (G.newBest){ G.hi=G.score; saveHi(); }
+  G.lifeBonus=0;
+  G.state="LOSE"; G.inputLock=TUNE.RESULTS_INPUT_LOCK;
+}
+
+/* ---- feedback ---- */
+function spark(x,y,n,ink,speed,life){
+  for (var i=0;i<n;i++){
+    var a=(i/n)*Math.PI*2+rnd(0,0.4);
+    G.parts.push({x:x,y:y,vx:Math.cos(a)*speed,vy:Math.sin(a)*speed,t:life,ink:ink});
+  }
+}
+function popup(str,x,y,ink){ G.pops.push({s:str,x:x,y:y,t:0.6,ink:ink}); }
+
+/* ---- combat ---- */
+function countDivers(){
+  var n=0; for (var i=0;i<G.fighters.length;i++) if (G.fighters[i].st==="DIVE") n++;
+  return n;
+}
+function countStrafers(){
+  var n=0; for (var i=0;i<G.fighters.length;i++) if (G.fighters[i].st==="STRAFE") n++;
+  return n;
+}
+function looseFrom(f){
+  var W=WAVES[G.wave];
+  f.loose=true; f.lone=false;
+  f.st="LOOSE"; f.phase="delay";
+  f.d=rnd(W.dMin,W.dMax); f.tele=0; f.reDive=0; f.sp=0; f.t=0;
+}
+function killFighter(f){
+  if (f.st==="DEAD"||f.st==="WAIT") return;
+  var wasLoose=f.loose, pts, i, p, q;
+  if (!wasLoose) pts=100;            /* LINK  */
+  else if (f.lone) pts=150;          /* LONE  */
+  else pts=200;                      /* LOOSE */
+  f.st="DEAD";
+
+  if (!wasLoose) spark(f.x,f.y,4,EMBER,50,0.18);
+  else if (f.lone) spark(f.x,f.y,4,MIST,50,0.18);
+  else spark(f.x,f.y,6,MAGMA,60,0.25);
+  popup("+"+pts,f.x,f.y-6,MIST);
+  addScore(pts);
+
+  if (wasLoose && f.mate.st==="DEAD" && (G.time-G.pairBreak[f.pair])<=TUNE.CLEAN_CUT_WINDOW){
+    addScore(200);
+    popup("CLEAN CUT +200",f.x,f.y-14,BOLT);
+  }
+
+  /* an escort strut snaps with its twin (art 5.3) */
+  for (i=0;i<G.pairs.length;i++){
+    p=G.pairs[i];
+    if (p.id!==f.pair || !p.escort || p.strutBroken || !p.corner) continue;
+    p.strutBroken=true;
+    q=(p.a.st==="DEAD")?p.b:p.a;
+    spark((p.corner.x+q.x)/2,(p.corner.y+q.y)/2,6,BOND,50,0.20);
+  }
+
+  /* the splice breaks: the survivor snaps LOOSE in the same frame */
+  var m=f.mate;
+  if (m && m.st!=="DEAD" && m.st!=="WAIT"){
+    if (m.st!=="DIVE" && m.st!=="EXIT"){
+      G.pairBreak[f.pair]=G.time;
+      popup("LOOSE!",m.x,m.y-12,BOND);
+      spark((m.x+f.x)/2,(m.y+f.y)/2,4,BOND,40,0.18);
+      if (!m.loose){
+        if (m.st==="SLOT") looseFrom(m);
+        else m.loose=true;             /* ENTER / STRAFE / LONE_ENTER: frees on landing */
+      }
+    }
+  }
+}
+
+function launchDive(f){
+  var W=WAVES[G.wave];
+  var tx=clamp(G.player.x+G.player.vx*TUNE.DIVE_LEAD,12,308);
+  var ty=388;
+  var x0=f.x, y0=f.y;
+  var side=(x0<160)?-1:1;
+  var cx=clamp((x0+tx)/2+side*60,10,310);
+  var cy=(y0+ty)/2;
+  var N=20, pts=[], cum=[0], i, px=0, py=0, len=0, t, lx=x0, ly=y0;
+  for (i=0;i<=N;i++){
+    t=i/N;
+    px=(1-t)*(1-t)*x0+2*(1-t)*t*cx+t*t*tx;
+    py=(1-t)*(1-t)*y0+2*(1-t)*t*cy+t*t*ty;
+    pts.push([px,py]);
+    if (i>0){
+      len+=Math.sqrt((px-lx)*(px-lx)+(py-ly)*(py-ly));
+      cum.push(len);
+      lx=px; ly=py;
+    }
+  }
+  f.path={pts:pts,cum:cum,len:len};
+  f.pdur=Math.max(0.18,len/W.diveSpeed);
+  f.t=0;
+  f.st="DIVE";
+}
+function divePoint(f,frac){
+  var P=f.path, s=frac*P.len, cum=P.cum, i=1;
+  while (i<cum.length-1 && cum[i]<s) i++;
+  var a=cum[i-1], b=cum[i], k=(b>a)?(s-a)/(b-a):0;
+  return [P.pts[i-1][0]+(P.pts[i][0]-P.pts[i-1][0])*k,
+          P.pts[i-1][1]+(P.pts[i][1]-P.pts[i-1][1])*k];
+}
+function launchStrafe(){
+  var i, f, best=null;
+  for (i=0;i<G.fighters.length;i++){
+    f=G.fighters[i];
+    if (f.st!=="SLOT" || f.loose) continue;
+    if (!f.mate || f.mate.st==="DEAD") continue;
+    if (!best) best=f;
+    else if (G.strafeSide>0 ? f.x<best.x : f.x>best.x) best=f;
+  }
+  if (!best) return;
+  best.st="STRAFE"; best.sp=0; best.t=0; best.sy0=best.y;
+  best.sdir=G.strafeSide;
+  best.descDur=Math.max(0.35,(TUNE.LANE_Y-best.sy0)/TUNE.STRAFE_DESCEND);
+  best.sx1=colx(best.col);
+  G.strafeSide=-G.strafeSide;
+}
+function loseLife(){
+  var p=G.player;
+  G.lives--;
+  G.shakeT=0.12;
+  spark(p.x,p.y,6,BOLT,70,0.22);
+  p.alive=false; p.respawn=TUNE.RESPAWN_TIME; p.fireCd=TUNE.FIRE_INTERVAL; p.vx=0;
+  if (G.lives<=0) finishLose();
+}
+
+/* ---- per-frame steps ---- */
+function stepPlayer(dt){
+  var p=G.player, dir=0;
+  if (!p.alive){
+    p.respawn-=dt;
+    if (p.respawn<=0){ p.alive=true; p.invuln=TUNE.RESPAWN_INVULN; p.fireCd=TUNE.FIRE_INTERVAL; }
+    return;
+  }
+  if (keys.left) dir-=1;
+  if (keys.right) dir+=1;
+  p.vx=dir*TUNE.PLAYER_SPEED;
+  p.x=clamp(p.x+p.vx*dt,TUNE.PLAYER_MINX,TUNE.PLAYER_MAXX);
+  if (p.invuln>0) p.invuln-=dt;
+  if (p.muzzle>0) p.muzzle-=dt;
+  if (p.fireCd>0) p.fireCd-=dt;
+  if (keys.fire && p.fireCd<=0 && G.bullets.length<TUNE.BULLETS_MAX){
+    G.bullets.push({x:Math.round(p.x)-1,y:364});
+    p.fireCd=TUNE.FIRE_INTERVAL;
+    p.muzzle=0.05;
+  }
+}
+function stepBullets(dt){
+  var i, b;
+  for (i=G.bullets.length-1;i>=0;i--){
+    b=G.bullets[i];
+    b.y-=TUNE.BULLET_SPEED*dt;
+    if (b.y+8<24) G.bullets.splice(i,1);
+  }
+}
+function stepFighters(dt){
+  var W=WAVES[G.wave], i, f, k, pt, dx, dy;
+  if (G.entryQueue.length){
+    G.entryT-=dt;
+    if (G.entryT<=0){
+      var pr=G.entryQueue.shift();
+      pr.a.st="ENTER"; pr.a.t=0; pr.a.y=-14;
+      pr.b.st="ENTER"; pr.b.t=0; pr.b.y=-14;
+      G.entryT=TUNE.ENTRY_STAGGER;
+    }
+  }
+  G.strafeT-=dt;
+  if (G.strafeT<=0){
+    G.strafeT=W.strafeEvery*((G.waveT>TUNE.WAVE_ANTI_STALL)?0.6:1);
+    if (countStrafers()<W.maxStrafers) launchStrafe();
+  }
+  for (i=0;i<G.fighters.length;i++){
+    f=G.fighters[i];
+    if (f.st==="DEAD") continue;
+    if (f.hit>0) f.hit-=dt;
+
+    if (f.st==="ENTER"){
+      f.t+=dt; k=f.t/TUNE.ENTRY_TIME;
+      if (k>=1){
+        f.y=rowy(f.row); f.st="SLOT"; f.t=0;
+        if (f.loose) looseFrom(f);
+        if (!G.teachShown && G.wave===0){ G.teachShown=true; G.teachT=2.5; }
+      } else f.y=-14+(rowy(f.row)+14)*k;
+    } else if (f.st==="LONE_ENTER"){
+      f.t+=dt; k=f.t/TUNE.LONE_ENTRY;
+      if (k>=1){
+        f.y=rowy(f.row); f.x=colx(f.col); f.st="SLOT"; f.t=0;
+        f.reDive=rnd(TUNE.LONE_REDIVE_MIN,TUNE.LONE_REDIVE_MAX);
+      } else f.y=-14+(rowy(f.row)+14)*k;
+    } else if (f.st==="SLOT"){
+      f.x=colx(f.col); f.y=rowy(f.row);
+      if (f.loose && f.reDive>0){
+        f.reDive-=dt;
+        if (f.reDive<=0){ f.reDive=0; f.phase="tele"; f.tele=W.tele; f.st="LOOSE"; }
+      }
+    } else if (f.st==="STRAFE"){
+      if (f.sp===0){
+        f.t+=dt; k=f.t/f.descDur;
+        if (k>=1){ f.y=TUNE.LANE_Y; f.sp=1; f.t=0; }
+        else f.y=f.sy0+(TUNE.LANE_Y-f.sy0)*k;
+      } else if (f.sp===1){
+        f.x+=f.sdir*TUNE.STRAFE_SPEED*dt;
+        if (f.x<40 || f.x>280){ f.sp=2; f.t=0; f.sx1=f.x; }
+      } else {
+        f.t+=dt;
+        dx=colx(f.col)-f.sx1; dy=rowy(f.row)-TUNE.LANE_Y;
+        f.retDur=Math.max(0.35,Math.sqrt(dx*dx+dy*dy)/TUNE.STRAFE_RETURN);
+        k=f.t/f.retDur;
+        if (k>=1){
+          f.x=colx(f.col); f.y=rowy(f.row); f.st="SLOT"; f.t=0; f.sp=0;
+          if (f.loose) looseFrom(f);
+        } else { f.x=f.sx1+dx*k; f.y=TUNE.LANE_Y+dy*k; }
+      }
+    } else if (f.st==="LOOSE"){
+      if (f.phase==="delay"){
+        f.d-=dt;
+        if (f.d<=0){ f.phase="tele"; f.tele=W.tele; }
+      } else if (f.phase==="tele"){
+        f.tele-=dt;
+        if (f.tele<=0) f.phase="ready";
+      } else if (countDivers()<W.looseCap){
+        launchDive(f);
+      }
+    } else if (f.st==="DIVE"){
+      f.t+=dt;
+      k=f.t/f.pdur;
+      if (k>=1){ f.st="EXIT"; f.t=0; f.lone=true; f.y=408; }
+      else { pt=divePoint(f,k); f.x=pt[0]; f.y=pt[1]; }
+    } else if (f.st==="EXIT"){
+      f.t+=dt;
+      if (f.t>=TUNE.WRAP_TIME){
+        f.st="LONE_ENTER"; f.t=0; f.x=colx(f.col); f.y=-14;
+      }
+    }
+  }
+}
+function stepCollisions(){
+  var i, j, b, f, p=G.player;
+  for (i=G.bullets.length-1;i>=0;i--){
+    b=G.bullets[i];
+    var consumed=false, hitCore=false, c, co;
+    if (G.anchor && b.x<196 && b.x+2>124 && b.y<118 && b.y+8>74){
+      var A=G.anchor;
+      if (A.exposed){
+        for (c=0;c<3;c++){
+          co=A.cores[c];
+          if (co.hit) continue;
+          if (b.x<co.x+6 && b.x+2>co.x-6 && b.y<co.y+6 && b.y+8>co.y-6){
+            co.hit=true; hitCore=true; break;
+          }
+        }
+        /* QA FIX: an exposed hull only stops a shot that meets a live core;
+           every other shot flies on through (it used to die at y=112 on the
+           hull rim, ten pixels short of the y=102 core box, so WIN was
+           unreachable). */
+        if (hitCore){
+          spark(b.x+1,b.y+2,4,BOLT,40,0.15);
+          G.bullets.splice(i,1);
+          if (A.cores[0].hit && A.cores[1].hit && A.cores[2].hit) finishWin();
+        }
+        continue;
+      }
+      spark(b.x+1,b.y+2,3,MIST,30,0.12);
+      G.bullets.splice(i,1);
+      continue;
+    }
+    for (j=0;j<G.fighters.length;j++){
+      f=G.fighters[j];
+      if (f.st==="DEAD"||f.st==="WAIT") continue;
+      if (b.x<f.x+5 && b.x+2>f.x-5 && b.y<f.y+5 && b.y+8>f.y-5){
+        f.hit=0.08;
+        killFighter(f);
+        consumed=true;
+        break;
+      }
+    }
+    if (consumed) G.bullets.splice(i,1);
+  }
+  if (p.alive && p.invuln<=0){
+    for (j=0;j<G.fighters.length;j++){
+      f=G.fighters[j];
+      if (f.st==="DEAD"||f.st==="WAIT") continue;
+      if (Math.abs(f.x-p.x)<=8 && Math.abs(f.y-p.y)<=8){
+        killFighter(f);
+        loseLife();
+        break;
+      }
+    }
+  }
+}
+function stepAnchor(dt){
+  var A=G.anchor;
+  if (!A) return;
+  var intact=false, i, pr;
+  for (i=0;i<G.pairs.length;i++){
+    pr=G.pairs[i];
+    if (!pr.escort) continue;
+    if (pr.a.st!=="DEAD" && pr.b.st!=="DEAD"){ intact=true; break; }
+  }
+  if (intact){ A.exposed=false; A.expT=0; return; }
+  if (!A.exposed){ A.exposed=true; A.expT=TUNE.ANCHOR_EXPOSURE; }
+  A.expT-=dt;
+  if (A.expT<=0){ A.exposed=false; A.expT=0; reknit(); }
+}
+function reknit(){
+  var A=G.anchor, order=(A.reknitSide===0)?[0,6]:[6,0], i, c;
+  for (i=0;i<order.length;i++){
+    c=order[i];
+    if (!cellOccupied(c,1)){
+      A.reknitSide=1-A.reknitSide;
+      addPair({c:c,r:1},true,freeCorner(c===0?"L":"R"));
+      return;
+    }
+  }
+  /* both row-1 lane cells are held by loose survivors: no re-knit this lapse.
+     stepAnchor re-opens a fresh exposure window on the next frame, so the
+     ANCHOR is never stuck and a re-knit never lands under the hull (art 11.3). */
+}
+function stepParts(dt){
+  for (var i=G.parts.length-1;i>=0;i--){
+    var q=G.parts[i];
+    q.x+=q.vx*dt; q.y+=q.vy*dt; q.t-=dt;
+    if (q.t<=0) G.parts.splice(i,1);
+  }
+}
+function stepPops(dt){
+  for (var i=G.pops.length-1;i>=0;i--){
+    G.pops[i].t-=dt;
+    if (G.pops[i].t<=0) G.pops.splice(i,1);
+  }
+}
+function stepWave(dt){
+  var i;
+  if (G.waveClearing){
+    G.waveGap-=dt;
+    if (G.waveGap<=0){ G.waveClearing=false; startWave(G.wave+1); }
+    return;
+  }
+  if (G.wave<5){
+    var any=false;
+    for (i=0;i<G.fighters.length;i++) if (G.fighters[i].st!=="DEAD"){ any=true; break; }
+    if (!any){
+      addScore(500);                 /* wave clear, flat (systems 9.1) */
+      G.wavesCleared++;
+      G.waveClearing=true; G.waveGap=0.7;
+    }
+  }
+}
+function stepPlay(dt){
+  G.time+=dt;
+  if (G.banner){ G.banner.t-=dt; if (G.banner.t<=0) G.banner=null; }
+  if (G.shakeT>0) G.shakeT-=dt;
+  if (G.teachT>0) G.teachT-=dt;
+  G.waveT+=dt;
+  stepPlayer(dt);
+  stepBullets(dt);
+  stepFighters(dt);
+  stepCollisions();
+  if (G.state!=="PLAY") return;
+  stepAnchor(dt);
+  stepParts(dt);
+  stepPops(dt);
+  stepWave(dt);
+}
+function update(dt){
+  G.frame++;
+  if (G.state==="PLAY"){ stepPlay(dt); return; }
+  if (G.state==="WIN" || G.state==="LOSE"){
+    if (G.inputLock>0) G.inputLock-=dt;
+    stepParts(dt); stepPops(dt);
+  }
+}
+
+/* ============================ DRAW ============================ */
+
+function drawField(){
+  var i, r, c, x;
+  var stars=[[20,44],[84,30],[148,52],[212,38],[268,58],[44,120],[300,150],[292,236]];
+  ctx.fillStyle=MIST;
+  for (i=0;i<stars.length;i++) ctx.fillRect(stars[i][0],stars[i][1],1,1);
+
+  ctx.fillStyle=GRID;
+  ctx.fillRect(24,36,1,304); ctx.fillRect(296,36,1,304);
+  for (var y=36;y<=340;y+=24){ ctx.fillRect(24,y,1,4); ctx.fillRect(296,y,1,4); }
+
+  ctx.fillRect(62,36,197,1);
+  for (r=0;r<3;r++) ctx.fillRect(62,TUNE.ROW_Y[r],197,1);
+  for (c=0;c<8;c++) ctx.fillRect(colx(c),36,1,132-36);
+  for (r=0;r<3;r++) for (c=0;c<8;c++) ctx.fillRect(colx(c)-1,TUNE.ROW_Y[r]-1,3,3);
+
+  ctx.fillRect(0,340,320,1);
+  for (x=0;x<320;x+=16) ctx.fillRect(x,341,1,3);
+  ctx.fillRect(0,398,320,2);
+  ctx.fillRect(32,388,4,10); ctx.fillRect(160,388,4,10); ctx.fillRect(288,388,4,10);
+}
+function drawConduit(a,b){
+  var dx=b.x-a.x, dy=b.y-a.y, d=Math.sqrt(dx*dx+dy*dy);
+  if (d<1) return;
+  var ux=dx/d, uy=dy/d;
+  var x0=a.x+ux*5, y0=a.y+uy*5, x1=b.x-ux*5, y1=b.y-uy*5;
+  if (Math.sqrt((x1-x0)*(x1-x0)+(y1-y0)*(y1-y0))<6) return;
+  thickLine(x0,y0,x1,y1,2,BOND);
+}
+function drawStruts(){
+  var i, p;
+  for (i=0;i<G.pairs.length;i++){
+    p=G.pairs[i];
+    if (!p.escort || !p.corner || p.strutBroken) continue;
+    if (p.a.st==="DEAD" || p.b.st==="DEAD") continue;
+    if (p.a.st==="WAIT" || p.b.st==="WAIT") continue;
+    thickLine(p.corner.x,p.corner.y,(p.a.x+p.b.x)/2,(p.a.y+p.b.y)/2,2,BOND);
+  }
+}
+function drawAnchor(){
+  var A=G.anchor, i, co, x, y, w;
+  rect(124,74,72,44,VOID);
+  frameRect(124,74,72,44,2,DUSK);
+  frameRect(128,78,64,37,1,GRID);
+  rect(148,78,1,37,GRID); rect(172,78,1,37,GRID);
+  for (i=0;i<3;i++){
+    co=A.cores[i]; x=co.x-6; y=co.y-6;
+    if (co.hit){
+      rect(x,y,12,12,VOID);
+      frameRect(x,y,12,12,1,GRID);
+      rect(x+1,y+5,10,2,MAGMA);
+    } else if (A.exposed){
+      rect(x,y,12,12,MAGMA);
+      frameRect(x,y,12,12,1,MIST);
+    } else {
+      frameRect(x,y,12,12,1,GRID);
+      rect(x+5,y,2,12,GRID); rect(x,y+5,12,2,GRID);
+    }
+  }
+  if (A.exposed){
+    w=Math.round(72*clamp(A.expT/TUNE.ANCHOR_EXPOSURE,0,1));
+    if (w>0) rect(124,120,w,2,MAGMA);
+  }
+}
+function drawFighter(f){
+  if (f.st==="DEAD"||f.st==="WAIT") return;
+  var ink, coreInk, blinking=false;
+  if (f.lone){ ink=MIST; coreInk=EMBER; }
+  else if (f.loose){ ink=MAGMA; coreInk=MAGMA; }
+  else { ink=EMBER; coreInk=EMBER; }
+  /* telegraph blink + BOND "!" on a LOOSE fighter and on a re-diving LONE
+     (art 5.2/5.3: the blink is EMBER<->MAGMA, never on a loner's MIST hull) */
+  if (f.loose && (f.phase==="tele"||(f.phase==="ready"&&f.st==="LOOSE"))){
+    blinking = !f.lone;
+    if (Math.floor(G.time*24)%2===0){ ink=EMBER; coreInk=EMBER; }
+    if (f.lone) ink=MIST;
+  }
+  if (f.hit>0){ ink=MAGMA; coreInk=MAGMA; blinking=false; }
+  var fx=Math.round(f.x), fy=Math.round(f.y);
+  if (f.st==="ENTER"||f.st==="LONE_ENTER"){
+    var sy=rowy(f.row);
+    if (sy>fy) rect(fx,fy,1,sy-fy,GRID);           /* 1-px entry trail to the slot */
+  }
+  drawPolyP(FIGHTER_POLY,f.x,f.y,ink);
+  rect(fx-5,fy-5,10,10,coreInk);
+  rect(fx-1,fy+5,2,3,coreInk);
+  if (blinking){
+    rect(fx-1,fy-19,3,4,BOND);
+    rect(fx-1,fy-14,3,2,BOND);
+  }
+}
+function drawCutter(){
+  var p=G.player;
+  if (!p.alive) return;
+  var ink=(p.invuln>0 && Math.floor(G.time*16)%2===0)?MIST:BOLT;
+  drawPolyP(CUTTER_POLY,p.x,p.y,ink);
+  rect(Math.round(p.x)-3,Math.round(p.y)-3,6,6,BOLT);
+  if (p.muzzle>0) rect(Math.round(p.x)-1,363,2,2,BOLT);
+}
+function drawWorld(){
+  var i, p;
+  drawStruts();
+  if (G.anchor) drawAnchor();
+  for (i=0;i<G.pairs.length;i++){
+    p=G.pairs[i];
+    if (p.a.st==="DEAD"||p.b.st==="DEAD") continue;
+    if (p.a.st==="WAIT"||p.b.st==="WAIT") continue;
+    if (p.a.loose||p.b.loose) continue;
+    drawConduit(p.a,p.b);
+  }
+  for (i=0;i<G.fighters.length;i++) drawFighter(G.fighters[i]);
+  for (i=0;i<G.bullets.length;i++) rect(G.bullets[i].x,Math.round(G.bullets[i].y),2,8,BOLT);
+  drawCutter();
+  for (i=0;i<G.parts.length;i++){
+    var q=G.parts[i];
+    rect(Math.round(q.x),Math.round(q.y),2,2,q.ink);
+  }
+  for (i=0;i<G.pops.length;i++){
+    var o=G.pops[i];
+    text(o.s,Math.round(o.x),Math.round(o.y)-Math.round((1-o.t/0.6)*8),1,o.ink,"center");
+  }
+  if (G.banner) text(G.banner.text,160,G.banner.y,G.banner.sc,DUSK,"center");
+  if (G.teachT>0) text("SHOOT ONE HALF - THE OTHER BREAKS LOOSE",160,300,1,BOND,"center");
+}
+function drawHud(){
+  rect(0,24,320,1,GRID);
+  text("SCORE "+pad(G.score,6),8,8,1,BOLT,"left");
+  text("W "+(G.wave+1)+"/6",160,8,1,MIST,"center");
+  text("HI "+pad(G.hi,6),312,8,1,MIST,"right");
+  for (var i=0;i<3;i++){
+    var x=312-6-10*i;
+    if (i<G.lives){ rect(x,17,6,6,BOLT); rect(x+2,22,2,1,VOID); }
+    else frameRect(x,17,6,6,1,GRID);
+  }
+}
+function drawTitle(){
+  text("SPLICE",160,76,4,BOLT,"center");
+  text("CUT THE WEAVE",160,116,2,BOND,"center");
+  text("RELAY 7 - 1986",160,134,1,MIST,"center");
+  text("SHOOT ONE TWIN -",160,160,1,BOLT,"center");
+  text("ITS PARTNER SNAPS LOOSE.",160,170,1,BOLT,"center");
+  textSegs([["EMBER ",MIST],["TETHERED",EMBER],["   MAGMA ",MIST],["LOOSE",MAGMA]],160,186,1,"center");
+  text("MOVE   LEFT/RIGHT OR A D",160,208,1,MIST,"center");
+  text("FIRE   SPACE (HOLD OR TAP)",160,219,1,MIST,"center");
+  text("START  SPACE OR ENTER",160,230,1,MIST,"center");
+  text("PAUSE  P   RESTART  R",160,241,1,MIST,"center");
+  text("PAD  A FIRE  B START  Y PAUSE  X RESTART",160,255,1,MIST,"center");
+  text("PRESS SPACE OR ENTER",160,280,2,BOLT,"center");
+  text("HI "+pad(G.hi,6),160,308,1,MIST,"center");
+  text("5 WAVES + ANCHOR - 3 LIVES",160,322,1,MIST,"center");
+}
+function drawPause(){
+  text("PAUSED",160,178,3,DUSK,"center");
+  text("P: RESUME",160,208,1,BOLT,"center");
+  text("R: RESTART",160,220,1,MIST,"center");
+}
+function drawResult(){
+  var win=(G.state==="WIN");
+  text(win?"ANCHOR DOWN":"TENDER LOST",160,140,3,win?BOLT:MAGMA,"center");
+  text(win?"WEAVE CUT":"WEAVE HOLDS",160,172,2,win?BOND:MIST,"center");
+  text("SCORE "+pad(G.score,6),160,204,2,BOLT,"center");
+  if (win && G.lifeBonus>0) text("LIFE BONUS +"+G.lifeBonus,160,228,1,BOND,"center");
+  text("HI "+pad(G.hi,6),160,246,1,MIST,"center");
+  if (G.newBest) text("NEW BEST",160,258,1,MAGMA,"center");
+  text("WAVES CLEARED "+G.wavesCleared+"/6",160,274,1,MIST,"center");
+  text("SPACE / ENTER: PLAY AGAIN",160,306,1,(G.inputLock>0?GRID:BOLT),"center");
+  text("R: RESTART",160,320,1,MIST,"center");
+}
+function draw(){
+  ctx.fillStyle=VOID; ctx.fillRect(0,0,320,400);
+  var shx=0;
+  if (G.shakeT>0 && G.state==="PLAY") shx=((G.frame&1)?2:-2);
+  ctx.save();
+  ctx.translate(shx,0);
+  drawField();
+  if (G.state!=="TITLE") drawWorld();
+  ctx.restore();
+
+  if (G.state==="TITLE"){
+    ctx.drawImage(stippleCanvas,0,0);
+    drawTitle();
+    return;
+  }
+  drawHud();
+  if (G.state==="PAUSED"){
+    ctx.drawImage(stippleCanvas,0,25,320,315,0,25,320,315);
+    drawPause();
+  } else if (G.state==="WIN"||G.state==="LOSE"){
+    ctx.drawImage(stippleCanvas,0,25,320,315,0,25,320,315);
+    drawResult();
+  }
+}
+
+/* ============================ INPUT ============================ */
+var keys={left:false,right:false,fire:false};
+var PDMAP={ArrowLeft:1,ArrowRight:1,ArrowUp:1,ArrowDown:1,Space:1,Enter:1,NumpadEnter:1,
+           KeyP:1,KeyR:1,KeyA:1,KeyD:1,KeyW:1,KeyS:1};
+function codeOf(e){
+  if (e.code) return e.code;
+  var k=e.key||"";
+  if (k===" "||k==="Spacebar") return "Space";
+  if (k==="Enter") return "Enter";
+  if (k.length===1) return "Key"+k.toUpperCase();
+  return k;
+}
+function actionStart(){
+  if (G.state==="TITLE") startRun();
+  else if (G.state==="WIN"||G.state==="LOSE"){ if (G.inputLock<=0) startRun(); }
+  else if (G.state==="PLAY"){ /* Space fires; Enter is inert */ }
+}
+function actionPause(){
+  if (G.state==="PLAY") G.state="PAUSED";
+  else if (G.state==="PAUSED"){
+    G.state="PLAY";
+    G.player.fireCd=TUNE.FIRE_INTERVAL;      /* no instant shot on resume */
+  }
+}
+function actionRestart(){ startRun(); }
+
+window.addEventListener("keydown",function(e){
+  var c=codeOf(e);
+  if (PDMAP[c]) e.preventDefault();
+  if (c==="ArrowLeft"||c==="KeyA") keys.left=true;
+  else if (c==="ArrowRight"||c==="KeyD") keys.right=true;
+  else if (c==="Space") keys.fire=true;
+
+  if (e.repeat) return;
+  if (c==="Space"||c==="Enter"||c==="NumpadEnter") actionStart();
+  else if (c==="KeyP") actionPause();
+  else if (c==="KeyR") actionRestart();
+},false);
+
+window.addEventListener("keyup",function(e){
+  var c=codeOf(e);
+  if (c==="ArrowLeft"||c==="KeyA") keys.left=false;
+  else if (c==="ArrowRight"||c==="KeyD") keys.right=false;
+  else if (c==="Space") keys.fire=false;
+},false);
+
+window.addEventListener("blur",function(){
+  keys.left=false; keys.right=false; keys.fire=false;
+  if (G.state==="PLAY") G.state="PAUSED";
+},false);
+document.addEventListener("visibilitychange",function(){
+  if (document.hidden){
+    keys.left=false; keys.right=false; keys.fire=false;
+    if (G.state==="PLAY") G.state="PAUSED";
+  }
+},false);
+window.addEventListener("contextmenu",function(e){ e.preventDefault(); },false);
+
+/* ============================ BOOT ============================ */
+G.hi=loadHi();
+stippleCanvas=buildStipple();
+resize();
+
+var lastTs=0, acc=0;
+function frame(ts){
+  window.requestAnimationFrame(frame);
+  if (!lastTs){ lastTs=ts; return; }
+  var dt=(ts-lastTs)/1000; lastTs=ts;
+  if (dt>0.25) dt=0.25;
+  acc+=dt;
+  var guard=0;
+  while (acc>=STEP && guard<5){ update(STEP); acc-=STEP; guard++; }
+  if (guard>=5) acc=0;
+  draw();
+}
+window.requestAnimationFrame(frame);
+
+})();
+</script>
+</body>
+</html>

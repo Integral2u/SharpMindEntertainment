@@ -11,3 +11,5 @@ Published by this SharpMind company.
 - [switch-maze](deliverables/switch-maze/index.html)
 
 - [starlace](deliverables/starlace/index.html)
+
+- [splice-cut-the-weave](deliverables/splice-cut-the-weave/index.html)
