@@ -1,0 +1,1040 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CRASH LOADER</title>
+<style>
+  html,body{margin:0;height:100%;background:#0a0912;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{display:block;background:#0a0912;touch-action:none;
+         image-rendering:pixelated;image-rendering:crisp-edges}
+</style>
+</head>
+<body>
+<canvas id="c" width="480" height="270"></canvas>
+<script>
+"use strict";
+/* ======================================================================
+   CRASH LOADER  -  cabinet 06  -  SharpMind Entertainment
+   World: DECK 88. One fast side-scrolling lane: the RIBBON.
+   Hook: bounce off the CHROME flip line ON PURPOSE -> SKIP flips PATCH and
+         lights SURGE (3 s: piercing shots, x2 damage, x2 kill score).
+   Built from unit-ideation/role-world.md, unit-design/role-systems.md,
+   unit-design/role-ux.md, unit-art/role-art-2d.md.
+   Self-contained: no libraries, no external assets, no network.
+   8 inks, 480x270 logical canvas, integer-scaled, rects + 1-px lines only.
+
+   Deliberate calls where the sheets left room (no locked rule changed):
+   - HUD "HI" is CHROME until beaten, then BONE (UX readability floor on VOID).
+   - RICOCHET bolts leave 20 deg nose-down and reflect UP once off the ribbon
+     contour (sheets fix 380 px/s and "bounces once", not the angle).
+   - Far pylons are 24-88 px tall so some read above the ribbon (art: 20-60).
+   - LOADING scrolls a cosmetic spool-up; the 90 s run clock starts at PLAY.
+   - No audio (not in the specs); state is carried by shape + text + ink.
+   - window.__cl() is a read-only state probe for QA / playtests.
+   ====================================================================== */
+
+/* ---- the 8 inks, one job each (world 2) ---- */
+var VOID = "#0a0912", DUSK = "#2a2144", OXIDE = "#8a4a2b", CHROME = "#9aa2c0",
+    BONE = "#f4ecd8", SURGE = "#ffe45c", ALARM = "#ff3f6b", POD = "#2ad4c8";
+
+var W = 480, H = 270, LANE_T = 24, LANE_B = 250, HINT_Y = 258;
+
+/* ---- one tunables block (systems 9) ---- */
+var TUNE = {
+  SCROLL: 190, RUN_TIME: 90, LIVES: 3,
+  SHIP_VX: 90, SHIP_VY: 160, SHIP_XMIN: 60, SHIP_XMAX: 140, SHIP_YMIN: 32,
+  BOUNCE_V: 190, FLIP_T: 0.25, SKIP_CD: 0.20, SURGE_T: 3.0,
+  FIRE_CD: 0.20, SHOT_V: 420, SHOT_DMG: 1,
+  SPREAD_DEG: 14, LANCE_V: 640, LANCE_CD: 0.2857, LANCE_DMG: 2,
+  RICO_V: 380, RICO_DEG: 20, RICO_DMG: 1,
+  MODE_T: 8.0, SPOOL_PTS: 100, INVULN: 1.5,
+  HISS_V: 90, DROP_V: 130, HEAD_V: 150, ROW_V: 120, CORE_SHOT_V: 150,
+  DROP_RANGE: 90, DROP_TELE: 0.06,
+  HEAD_HP: 3, HEAD_CD: 2.2, HEAD_FIRST: 0.5,
+  CORE_HP: 60, CORE_X: 438, CORE_Y: 122, CORE_CD: 1.6, CORE_FIRST: 0.8,
+  CHAIN_STEP: 50, CHAIN_CAP: 200,
+  K_HISS: 100, K_DROP: 50, K_HEAD: 300, ROW_BONUS: 500,
+  CORE_BONUS: 1000, TIME_BONUS: 10, LIFE_BONUS: 250,
+  LOAD_T: 0.80, RESULT_GUARD: 0.40
+};
+
+/* ---- canvas + integer scaling (UX 1) ---- */
+var cvs = document.getElementById("c"), ctx = cvs.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+function fit() {
+  var s = Math.min(window.innerWidth / W, window.innerHeight / H);
+  if (s >= 1) s = Math.floor(s); else s = Math.max(0.25, s);
+  cvs.style.width = Math.round(W * s) + "px";
+  cvs.style.height = Math.round(H * s) + "px";
+}
+window.addEventListener("resize", fit); fit();
+
+/* ---- helpers: integers only, no anti-aliased shapes (art 1) ---- */
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function pad(n, l) { var s = String(Math.max(0, Math.floor(n))); while (s.length < l) s = "0" + s; return s; }
+function mod(a, b) { return a - Math.floor(a / b) * b; }
+function R(v) { return Math.round(v); }
+function fill(x, y, w, h, col) { ctx.fillStyle = col; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
+function boxOut(x, y, w, h, col) {
+  fill(x, y, w, 1, col); fill(x, y + h - 1, w, 1, col);
+  fill(x, y, 1, h, col); fill(x + w - 1, y, 1, h, col);
+}
+function txt(str, x, y, col, align, size, outline) {
+  size = size || 8;
+  ctx.font = size + "px monospace";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = align || "left";
+  if (outline) {
+    ctx.fillStyle = VOID;
+    ctx.fillText(str, x - 1, y); ctx.fillText(str, x + 1, y);
+    ctx.fillText(str, x, y - 1); ctx.fillText(str, x, y + 1);
+  }
+  ctx.fillStyle = col;
+  ctx.fillText(str, x, y);
+}
+function bigText(str, x, y, col, size) {
+  ctx.font = size + "px monospace";
+  ctx.textBaseline = "middle"; ctx.textAlign = "center";
+  ctx.fillStyle = DUSK; ctx.fillText(str, x + 1, y + 1);
+  ctx.fillStyle = VOID;
+  ctx.fillText(str, x - 1, y); ctx.fillText(str, x + 1, y);
+  ctx.fillText(str, x, y - 1); ctx.fillText(str, x, y + 1);
+  ctx.fillStyle = col; ctx.fillText(str, x, y);
+}
+
+/* ---- the RIBBON: 48-px plateaus, steps of 8/16 px, kerb pairs of 24 px
+        only after t = 30 s, total range 200-224, flat 216 for t 0-14 s.
+        (world x px, scrolled at 190 px/s) (art 4) ---- */
+var SLOT = 48, NSLOT = 360;
+var tops = (function () {
+  var a = [], i;
+  for (i = 0; i < 57; i++) a.push(216);
+  var cyc = [216, 208, 200, 208, 216, 224, 216, 208, 216, 224, 208, 200, 208, 216, 208, 216, 224, 216, 208, 200];
+  for (i = 57; i < NSLOT; i++) a.push(cyc[(i - 57) % cyc.length]);
+  function kerb(k) {            /* 216, 200, [224, 200], 208, 208 : +24 then -24 */
+    a[k - 2] = 216; a[k - 1] = 200; a[k] = 224; a[k + 1] = 200; a[k + 2] = 208; a[k + 3] = 208;
+  }
+  kerb(150); kerb(236);         /* t = 37.9 s and t = 59.6 s */
+  return a;
+})();
+var POSTS = [
+  { slot: 78,  w: 20, proud: 16 }, { slot: 104, w: 24, proud: 8 },
+  { slot: 132, w: 20, proud: 16 }, { slot: 168, w: 24, proud: 24 },
+  { slot: 224, w: 16, proud: 8  }, { slot: 276, w: 20, proud: 16 },
+  { slot: 318, w: 24, proud: 24 }
+];
+(function () { for (var i = 0; i < POSTS.length; i++) { POSTS[i].x0 = POSTS[i].slot * SLOT + 14; POSTS[i].x1 = POSTS[i].x0 + POSTS[i].w; } })();
+function baseTop(wx) {
+  var i = Math.floor(wx / SLOT);
+  return (i >= 0 && i < NSLOT) ? tops[i] : 216;
+}
+function topAt(wx) {
+  var t = baseTop(wx), i, p, pt;
+  for (i = 0; i < POSTS.length; i++) {
+    p = POSTS[i];
+    if (wx >= p.x0 && wx < p.x1) { pt = tops[p.slot] - p.proud; if (pt < t) t = pt; }
+  }
+  return t;
+}
+
+/* ---- the lane timeline, keyed to the run clock (systems 5) ---- */
+var SPAWNS = [
+  { t: 5.0,  k: "hiss",    y: 118 },
+  { t: 8.0,  k: "hiss",    y: 148 },
+  { t: 11.0, k: "hiss",    y: 100 },
+  { t: 12.0, k: "spool",   y: 128, mode: 1 },
+  { t: 19.2, k: "rowtele", y: 130 },
+  { t: 20.0, k: "row",     y: 130, rid: 1 },
+  { t: 26.0, k: "spool",   y: 170, mode: 2 },
+  { t: 30.5, k: "head" },
+  { t: 31.0, k: "drop",    y: 110 },
+  { t: 32.2, k: "drop",    y: 150 },
+  { t: 33.6, k: "drop",    y: 128 },
+  { t: 36.0, k: "hiss",    y: 120 },
+  { t: 36.5, k: "head" },
+  { t: 40.0, k: "spool",   y: 142, mode: 3 },
+  { t: 42.0, k: "drop",    y: 120 },
+  { t: 43.4, k: "drop",    y: 160 },
+  { t: 44.0, k: "head" },
+  { t: 50.0, k: "head" },
+  { t: 51.2, k: "rowtele", y: 130 },
+  { t: 52.0, k: "row",     y: 130, rid: 2 },
+  { t: 55.0, k: "drop",    y: 104 },
+  { t: 56.2, k: "drop",    y: 144 },
+  { t: 57.5, k: "head" },
+  { t: 60.0, k: "spool",   y: 96,  mode: 2 },
+  { t: 62.5, k: "drop",    y: 124 },
+  { t: 66.0, k: "core" },
+  { t: 74.0, k: "spool",   y: 64,  mode: 1 }
+];
+/* tally: 4 single HISS + 2 TRACK ROWs of 5, 8 DROPOUTs, 5 ERASE HEADS,
+   5 SPOOLs, 1 CAPSTAN CORE. */
+
+/* ---- state ---- */
+var state = "TITLE", run = null, best = 0, fid = 0, loadT = 0,
+    resultGuard = 0, animT = 0, down = {};
+
+try { best = parseInt(localStorage.getItem("crashloader.best") || "0", 10) || 0; } catch (e) { best = 0; }
+if (!(best >= 0)) best = 0;
+function saveBest() { try { localStorage.setItem("crashloader.best", String(best)); } catch (e) {} }
+
+function newRun() {
+  return {
+    t: 0, clock: TUNE.RUN_TIME, score: 0, lives: TUNE.LIVES,
+    mode: 0, modeT: 0, surgeT: 0, chain: 0,
+    px: 88, py: 140, bounceT: 0, bounceV: 0, flipT: 0, skipCd: 0, invuln: 0,
+    fireT: 0, fireTap: 0, muzzleT: 0,
+    skipLineT: 0, skipY: 0, dustT: 0, dustN: 0, exhT: 0,
+    hintT: 0, hintTxt: "", hintQ: [], hints: 0,
+    shake: 0, shakeT: 0, winBand: 0,
+    spawnIx: 0, foes: [], rows: {}, teles: [], spools: [], eshots: [], shots: [], parts: [], pops: [],
+    boss: null, bossHole: null,
+    bankKills: 0, bankCore: 0, bankTime: 0, bankLives: 0, newBest: false
+  };
+}
+function startLoading() { fid = 0; run = newRun(); loadT = 0; resultGuard = 0; state = "LOADING"; }
+function finishBest() {
+  if (run.score > best) { best = run.score; saveBest(); run.newBest = true; }
+  else run.newBest = false;
+}
+function win() {
+  run.bankKills = run.score;
+  run.bankCore = TUNE.CORE_BONUS;
+  run.bankTime = TUNE.TIME_BONUS * Math.floor(run.clock);
+  run.bankLives = TUNE.LIFE_BONUS * run.lives;
+  run.score += run.bankCore + run.bankTime + run.bankLives;
+  finishBest();
+  state = "WIN"; resultGuard = TUNE.RESULT_GUARD;
+}
+function gameOver() {
+  finishBest();
+  state = "OVER"; resultGuard = TUNE.RESULT_GUARD;
+}
+function popup(t, x, y, col) {
+  run.pops.push({ txt: t, x: clamp(R(x), 52, W - 52), y: clamp(R(y), 32, 238), col: col, t: 0.40 });
+}
+function showHint(s) { if (run && run.hintQ.length < 2) run.hintQ.push(s); }
+
+/* ---- SKIP: the hook (systems 2) ---- */
+function doSkip(top) {
+  run.skipCd = TUNE.SKIP_CD;
+  run.flipT = TUNE.FLIP_T;
+  run.bounceT = TUNE.FLIP_T;
+  run.bounceV = -TUNE.BOUNCE_V;
+  run.surgeT = TUNE.SURGE_T;          /* refresh, never stack */
+  run.skipLineT = 0.10; run.skipY = top;
+  if (run.parts.length < 84) {
+    for (var i = 0; i < 6; i++) {
+      var a = -Math.PI / 2 + (i - 2.5) * 0.28;
+      run.parts.push({ x: run.px, y: top - 1, vx: Math.cos(a) * 120, vy: Math.sin(a) * 120, t: 0.25, life: 0.25, col: SURGE, sz: 2 });
+    }
+  }
+  popup("SKIP!", run.px, run.py - 16, SURGE);
+}
+
+/* ---- guns (systems 3) ---- */
+function shotSize(kind, hot) {
+  if (kind === 2) return hot ? [16, 5] : [14, 4];
+  if (kind === 3) return hot ? [7, 7] : [5, 5];
+  return hot ? [8, 4] : [6, 3];
+}
+function pushShot(x, y, vx, vy, dmg, pierce, kind, hot) {
+  var sz = shotSize(kind, hot);
+  run.shots.push({ x: x, y: y, vx: vx, vy: vy, dmg: dmg, pierce: pierce, kind: kind, hot: hot, w: sz[0], h: sz[1], hit: [], bounced: false });
+}
+function fire() {
+  var hot = run.surgeT > 0, kind = run.mode, x = run.px + 9, y = run.py, m = hot ? 2 : 1, a;
+  run.muzzleT = 0.04;
+  if (kind === 2) {                                   /* LANCE */
+    pushShot(x, y, TUNE.LANCE_V, 0, TUNE.LANCE_DMG * m, 1, 2, hot);
+    run.fireT = TUNE.LANCE_CD;
+  } else if (kind === 1) {                            /* SPREAD */
+    a = TUNE.SPREAD_DEG * Math.PI / 180;
+    pushShot(x, y, TUNE.SHOT_V * Math.cos(-a), TUNE.SHOT_V * Math.sin(-a), TUNE.SHOT_DMG * m, hot ? 1 : 0, 1, hot);
+    pushShot(x, y, TUNE.SHOT_V, 0, TUNE.SHOT_DMG * m, hot ? 1 : 0, 1, hot);
+    pushShot(x, y, TUNE.SHOT_V * Math.cos(a), TUNE.SHOT_V * Math.sin(a), TUNE.SHOT_DMG * m, hot ? 1 : 0, 1, hot);
+    run.fireT = TUNE.FIRE_CD;
+  } else if (kind === 3) {                            /* RICOCHET */
+    a = TUNE.RICO_DEG * Math.PI / 180;
+    pushShot(x, y, TUNE.RICO_V * Math.cos(a), TUNE.RICO_V * Math.sin(a), TUNE.RICO_DMG * m, hot ? 1 : 0, 3, hot);
+    run.fireT = TUNE.FIRE_CD;
+  } else {                                            /* base */
+    pushShot(x, y, TUNE.SHOT_V, 0, TUNE.SHOT_DMG * m, hot ? 1 : 0, 0, hot);
+    run.fireT = TUNE.FIRE_CD;
+  }
+}
+
+/* ---- scoring and kills (systems 6) ---- */
+function nameOf(f) {
+  if (f.type === "drop") return "DROPOUT";
+  if (f.type === "head") return "ERASE HEAD";
+  return "HISS";
+}
+function damageFoe(f, dmg, hot) {
+  f.hp -= dmg;
+  if (f.type === "core") {
+    f.flash = 0.02;
+    run.shake = 2; run.shakeT = 0.08;
+    for (var i = 0; i < 3 && run.parts.length < 88; i++) {
+      var a = i * 2.1 + run.t;
+      run.parts.push({ x: f.x + (i - 1) * 8, y: f.y, vx: Math.cos(a) * 80, vy: Math.sin(a) * 80, t: 0.15, life: 0.15, col: SURGE, sz: 1 });
+    }
+  }
+  if (f.hp <= 0) killFoe(f, hot);
+}
+function killFoe(f, hot) {
+  var i, a, pts, cb, rb, r;
+  f.dead = true;
+  if (f.type === "core") {
+    run.bossHole = { x: R(f.x), y: R(f.y) };
+    run.winBand = 0.12;
+    for (i = 0; i < 12 && run.parts.length < 90; i++) {
+      a = i * Math.PI / 6;
+      run.parts.push({ x: f.x, y: f.y, vx: Math.cos(a) * 140, vy: Math.sin(a) * 140, t: 0.5, life: 0.5, col: ALARM, sz: (i % 2) ? 1 : 2 });
+    }
+    popup("CAPSTAN DOWN", f.x, f.y - 30, SURGE);
+    win();
+    return;
+  }
+  pts = ((f.type === "hiss" || f.type === "row") ? TUNE.K_HISS : (f.type === "drop" ? TUNE.K_DROP : TUNE.K_HEAD)) * (hot ? 2 : 1);
+  run.score += pts;
+  popup(nameOf(f) + " +" + pts, f.x, f.y - 8, hot ? SURGE : BONE);
+  for (i = 0; i < 8 && run.parts.length < 90; i++) {
+    a = i * Math.PI / 4;
+    run.parts.push({ x: f.x, y: f.y, vx: Math.cos(a) * 100, vy: Math.sin(a) * 100, t: 0.30, life: 0.30, col: ALARM, sz: 2 });
+  }
+  if (hot) {                                   /* chain: +50, +100, +150, +200 cap, not doubled */
+    run.chain++;
+    cb = Math.min(TUNE.CHAIN_CAP, TUNE.CHAIN_STEP * run.chain);
+    run.score += cb;
+    popup("+" + cb, f.x, f.y + 8, SURGE);
+  }
+  if (f.type === "row") {
+    r = run.rows[f.rid];
+    if (r && r.alive > 0) {
+      r.alive--;
+      if (r.alive === 0) {                     /* row bonus doubles only if SURGE is hot on the 5th */
+        rb = TUNE.ROW_BONUS * (hot ? 2 : 1);
+        run.score += rb;
+        popup("TRACK CLEAR +" + rb, f.x, f.y - 22, SURGE);
+      }
+    }
+  }
+}
+function hitShip() {
+  var i, a;
+  if (state !== "PLAY" || run.invuln > 0) return;
+  run.lives--;
+  run.surgeT = 0; run.chain = 0;               /* SURGE and weapon mode both cleared */
+  run.mode = 0; run.modeT = 0;
+  run.bounceT = 0; run.flipT = 0;
+  run.shake = 1; run.shakeT = 0.06;
+  popup("PATCH LOST", run.px, run.py - 16, ALARM);
+  for (i = 0; i < 8 && run.parts.length < 90; i++) {
+    a = i * Math.PI / 4;
+    run.parts.push({ x: run.px, y: run.py, vx: Math.cos(a) * 90, vy: Math.sin(a) * 90, t: 0.45, life: 0.45, col: BONE, sz: 2 });
+  }
+  run.parts.push({ x: run.px, y: run.py, vx: 70, vy: -50, t: 0.45, life: 0.45, col: DUSK, sz: 6 });
+  if (!(run.hints & 8)) { run.hints |= 8; showHint("YELLOW IS YOURS. PINK HURTS."); }
+  if (run.lives <= 0) { run.lives = 0; gameOver(); }
+  else run.invuln = TUNE.INVULN;                /* respawn in place, 1.5 s blink */
+}
+
+/* ---- spawning ---- */
+function volley(f, n, speed, spread) {
+  var a = Math.atan2(run.py - f.y, run.px - f.x), k, aa;
+  for (k = 0; k < n; k++) {
+    aa = a + (k - (n - 1) / 2) * spread;
+    run.eshots.push({ x: f.x, y: f.y, vx: Math.cos(aa) * speed, vy: Math.sin(aa) * speed });
+  }
+}
+function shootAt(x, y, tx, ty, v) {
+  var dx = tx - x, dy = ty - y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+  run.eshots.push({ x: x, y: y, vx: dx / d * v, vy: dy / d * v });
+}
+function activate(s) {
+  var i;
+  if (s.k === "hiss") {
+    run.foes.push({ id: ++fid, type: "hiss", x: 494, y: s.y, baseY: s.y, w: 10, h: 10, hp: 1, phase: (fid * 1.7) % 6.28, tailT: 0 });
+  } else if (s.k === "rowtele") {
+    run.teles.push({ x: 472, ys: [s.y - 44, s.y - 22, s.y, s.y + 22, s.y + 44], t: 0.8 });
+  } else if (s.k === "row") {
+    run.rows[s.rid] = { alive: 5 };
+    for (i = 0; i < 5; i++)
+      run.foes.push({ id: ++fid, type: "row", rid: s.rid, x: 490, y: s.y + (i - 2) * 22, baseY: s.y + (i - 2) * 22, w: 10, h: 10, hp: 1 });
+  } else if (s.k === "drop") {
+    run.foes.push({ id: ++fid, type: "drop", x: 498, y: s.y, baseY: s.y, w: 6, h: 6, hp: 1, phase: (fid * 2.3) % 6.28, armed: false, fired: false, tele: 0 });
+  } else if (s.k === "head") {
+    run.foes.push({ id: ++fid, type: "head", x: 496, y: 180, w: 12, h: 12, hp: TUNE.HEAD_HP, fireT: TUNE.HEAD_FIRST, flash: 0 });
+  } else if (s.k === "spool") {
+    run.spools.push({ x: 492, y: s.y, baseY: s.y, mode: s.mode, phase: run.spools.length * 1.3, spin: 0 });
+  } else if (s.k === "core") {
+    run.boss = { id: ++fid, type: "core", x: 522, y: TUNE.CORE_Y, w: 36, h: 36, hp: TUNE.CORE_HP, fireT: TUNE.CORE_FIRST, flash: 0, dead: false };
+    run.foes.push(run.boss);
+    if (!(run.hints & 16)) { run.hints |= 16; showHint("BURN THE CAPSTAN CORE!"); }
+  }
+}
+
+/* ---- effects ---- */
+function updateFx(dt) {
+  var i, p;
+  if (run.winBand > 0) { run.winBand -= dt; if (run.winBand < 0) run.winBand = 0; }
+  for (i = run.pops.length - 1; i >= 0; i--) { run.pops[i].t -= dt; if (run.pops[i].t <= 0) run.pops.splice(i, 1); }
+  for (i = run.parts.length - 1; i >= 0; i--) {
+    p = run.parts[i]; p.x += p.vx * dt; p.y += p.vy * dt; p.t -= dt;
+    if (p.t <= 0) run.parts.splice(i, 1);
+  }
+}
+
+/* ---- PLAY update (fixed 60 Hz) ---- */
+function updatePlay(dt) {
+  var i, j, f, s, p, e, a, top, sc, ix, iy, hot, ddx, ddy, dd, kk;
+  run.t += dt;
+  run.clock -= dt;
+  sc = run.t * TUNE.SCROLL;
+  hot = run.surgeT > 0;
+
+  /* timers */
+  if (run.skipCd > 0) run.skipCd -= dt;
+  if (run.flipT > 0) { run.flipT -= dt; if (run.flipT < 0) run.flipT = 0; }
+  if (run.invuln > 0) run.invuln -= dt;
+  if (run.fireTap > 0) run.fireTap -= dt;
+  if (run.skipLineT > 0) run.skipLineT -= dt;
+  if (run.shakeT > 0) run.shakeT -= dt;
+  if (run.muzzleT > 0) run.muzzleT -= dt;
+  if (run.surgeT > 0) {
+    run.surgeT -= dt;
+    if (run.surgeT <= 0) {                      /* SURGE window closed */
+      run.surgeT = 0; run.chain = 0;
+      if (!(run.hints & 4)) { run.hints |= 4; showHint("BOUNCE AGAIN TO RELIGHT SURGE."); }
+    }
+  }
+  if (run.modeT > 0) { run.modeT -= dt; if (run.modeT <= 0) { run.modeT = 0; run.mode = 0; } }
+  if (run.hintT > 0) { run.hintT -= dt; if (run.hintT < 0) run.hintT = 0; }
+  if (run.hintT <= 0 && run.hintQ.length > 0) { run.hintTxt = run.hintQ.shift(); run.hintT = 3.0; }
+  for (i = run.teles.length - 1; i >= 0; i--) { run.teles[i].t -= dt; if (run.teles[i].t <= 0) run.teles.splice(i, 1); }
+
+  /* clock-keyed spawns */
+  while (run.spawnIx < SPAWNS.length && SPAWNS[run.spawnIx].t <= run.t) { activate(SPAWNS[run.spawnIx]); run.spawnIx++; }
+
+  /* steer / fly */
+  ix = ((down.ArrowRight || down.KeyD) ? 1 : 0) - ((down.ArrowLeft || down.KeyA) ? 1 : 0);
+  iy = ((down.ArrowDown || down.KeyS) ? 1 : 0) - ((down.ArrowUp || down.KeyW) ? 1 : 0);
+  run.px = clamp(run.px + ix * TUNE.SHIP_VX * dt, TUNE.SHIP_XMIN, TUNE.SHIP_XMAX);
+  if (run.bounceT > 0) {                        /* launched off the flip line */
+    run.bounceT -= dt;
+    run.py += run.bounceV * dt;
+    if (run.bounceT <= 0) { run.bounceT = 0; run.bounceV = 0; }
+  } else {
+    run.py += iy * TUNE.SHIP_VY * dt;
+  }
+  if (run.py < TUNE.SHIP_YMIN) run.py = TUNE.SHIP_YMIN;
+
+  /* ribbon contact = SKIP (terrain never kills) */
+  top = topAt(sc + run.px);
+  if (run.py + 4 >= top) {
+    run.py = top - 4;
+    if (run.skipCd <= 0) doSkip(top);
+  }
+
+  /* fire (held or tapped) */
+  if (run.fireT > 0) { run.fireT -= dt; if (run.fireT < 0) run.fireT = 0; }
+  hot = run.surgeT > 0;
+  if (run.fireT <= 0 && (down.Space || run.fireTap > 0)) fire();
+
+  /* foes */
+  for (i = 0; i < run.foes.length; i++) {
+    f = run.foes[i];
+    if (f.type === "hiss") {
+      f.x -= TUNE.HISS_V * dt;
+      f.y = f.baseY + 10 * Math.sin(Math.PI * run.t + f.phase);     /* 0.5 Hz bob */
+      f.tailT -= dt;
+      if (f.tailT <= 0 && run.parts.length < 88) {
+        f.tailT = 0.1;
+        run.parts.push({ x: f.x + 5, y: f.y, vx: 60, vy: 0, t: 0.12, life: 0.12, col: DUSK, sz: 2 });
+      }
+    } else if (f.type === "row") {
+      f.x -= TUNE.ROW_V * dt;
+    } else if (f.type === "drop") {
+      f.x -= TUNE.SCROLL * dt;
+      f.y = f.baseY + 4 * Math.sin(2 * Math.PI * run.t + f.phase);
+      if (!f.fired) {
+        ddx = run.px - f.x; ddy = run.py - f.y; dd = Math.sqrt(ddx * ddx + ddy * ddy);
+        if (!f.armed && dd < 120) { f.armed = true; f.tele = TUNE.DROP_TELE; }
+        else if (f.armed) {
+          f.tele -= dt;
+          if (f.tele <= 0) { f.armed = false; f.fired = true; if (dd < 110) shootAt(f.x, f.y, run.px, run.py, TUNE.DROP_V); }
+        }
+      }
+    } else if (f.type === "head") {
+      f.x -= TUNE.SCROLL * dt;
+      f.y = topAt(sc + f.x) - 16;
+      if (f.flash > 0) f.flash -= dt;
+      if (f.x < 470 && f.x > 50) {
+        f.fireT -= dt;
+        if (f.fireT <= 0) { f.fireT = TUNE.HEAD_CD; volley(f, 3, TUNE.HEAD_V, 0.21); f.flash = 0.02; }
+      }
+    } else if (f.type === "core") {
+      if (f.x > TUNE.CORE_X) f.x = Math.max(TUNE.CORE_X, f.x - TUNE.SCROLL * dt);
+      if (f.flash > 0) f.flash -= dt;
+      if (f.x <= TUNE.CORE_X && !f.dead) {
+        f.fireT -= dt;
+        if (f.fireT <= 0) { f.fireT = TUNE.CORE_CD; volley(f, 3, TUNE.CORE_SHOT_V, 0.31); }
+      }
+    }
+  }
+  var fi;
+  for (fi = run.foes.length - 1; fi >= 0; fi--) { if (run.foes[fi].x < -40) { run.foes[fi].gone = true; if (run.foes[fi].type === "row" && run.rows[run.foes[fi].rid]) run.rows[run.foes[fi].rid].alive = -1; } }
+  for (i = run.foes.length - 1; i >= 0; i--) if (run.foes[i].gone || run.foes[i].dead) run.foes.splice(i, 1);
+
+  /* player shots */
+  var shape, inner, x0, y0, ww, hh;
+  for (i = run.shots.length - 1; i >= 0; i--) {
+    s = run.shots[i];
+    s.x += s.vx * dt; s.y += s.vy * dt;
+    if (s.kind === 3 && !s.bounced) {                     /* RICOCHET: one bounce off the ribbon */
+      if (s.y + s.h / 2 >= topAt(sc + s.x)) { s.y = topAt(sc + s.x) - s.h / 2 - 0.5; s.vy = -Math.abs(s.vy); s.bounced = true; }
+    }
+    if (s.x > W + 8 || s.x < -20 || s.y < 20 || s.y > 252) { run.shots.splice(i, 1); continue; }
+    /* hit test uses the DRAWN shot shape only (art 8) */
+    if (s.kind === 2) shape = s.hot ? [-8, -3, 16, 5] : [-7, -2, 14, 4];
+    else if (s.kind === 3) shape = s.hot ? [-3, -3, 7, 7] : [-2, -2, 5, 5];
+    else shape = s.hot ? [-4, -2, 8, 4] : [-3, -2, 6, 3];
+    x0 = R(s.x) + shape[0]; y0 = R(s.y) + shape[1]; ww = shape[2]; hh = shape[3];
+    for (j = 0; j < run.foes.length; j++) {
+      f = run.foes[j];
+      if (f.dead || f.gone) continue;
+      if (s.hit.indexOf(f.id) >= 0) continue;
+      if (x0 > f.x + f.w / 2 || x0 + ww < f.x - f.w / 2) continue;
+      if (y0 > f.y + f.h / 2 || y0 + hh < f.y - f.h / 2) continue;
+      s.hit.push(f.id);
+      damageFoe(f, s.dmg, s.hot);
+      if (s.pierce > 0) s.pierce--; else { run.shots.splice(i, 1); }
+      break;
+    }
+    if (state !== "PLAY") break;
+  }
+
+  /* SPOOL pickups */
+  for (i = run.spools.length - 1; i >= 0; i--) {
+    p = run.spools[i];
+    p.x -= TUNE.SCROLL * dt;
+    p.y = p.baseY + 3 * Math.sin(Math.PI * run.t + p.phase);
+    p.spin += dt;
+    if (Math.abs(p.x - run.px) < 10 && Math.abs(p.y - run.py) < 10) {
+      run.score += TUNE.SPOOL_PTS;
+      run.mode = p.mode; run.modeT = TUNE.MODE_T;          /* newest wins, no stacking */
+      popup("SPOOL +100", p.x, p.y - 10, POD);
+      for (j = 0; j < 8 && run.parts.length < 90; j++) {
+        a = j * Math.PI / 4;
+        run.parts.push({ x: p.x, y: p.y, vx: Math.cos(a) * 100, vy: Math.sin(a) * 100, t: 0.30, life: 0.30, col: POD, sz: 2 });
+      }
+      run.spools.splice(i, 1);
+      continue;
+    }
+    if (p.x < -16) run.spools.splice(i, 1);
+    else if (!(run.hints & 2) && Math.sqrt((p.x - run.px) * (p.x - run.px) + (p.y - run.py) * (p.y - run.py)) < 120) {
+      run.hints |= 2; showHint("GRAB THE SPOOL FOR A WEAPON MODE.");
+    }
+  }
+
+  /* enemy shots */
+  for (i = run.eshots.length - 1; i >= 0; i--) {
+    e = run.eshots[i];
+    e.x += e.vx * dt; e.y += e.vy * dt;
+    if (e.x < -10 || e.x > W + 10 || e.y < 20 || e.y > 252) { run.eshots.splice(i, 1); continue; }
+    if (run.invuln <= 0 && Math.abs(e.x - run.px) < 6 && Math.abs(e.y - run.py) < 6) {
+      run.eshots.splice(i, 1);
+      hitShip();
+      if (state !== "PLAY") break;
+    }
+  }
+
+  /* enemy cores vs the 8x8 BONE box */
+  if (state === "PLAY" && run.invuln <= 0) {
+    for (i = 0; i < run.foes.length; i++) {
+      f = run.foes[i];
+      if (f.dead || f.gone) continue;
+      if (Math.abs(f.x - run.px) < f.w / 2 + 4 && Math.abs(f.y - run.py) < f.h / 2 + 4) { hitShip(); break; }
+    }
+  }
+  if (state !== "PLAY") { updateFx(dt); return; }
+
+  /* ribbon dust + exhaust */
+  run.dustT -= dt;
+  if (run.dustT <= 0 && run.parts.length < 86) {
+    run.dustT = 0.08; run.dustN++;
+    run.parts.push({ x: run.px + ((run.dustN * 7) % 9) - 4, y: topAt(sc + run.px) - 1, vx: -TUNE.SCROLL, vy: 0, t: 0.2, life: 0.2, col: DUSK, sz: 1 });
+  }
+  run.exhT -= dt;
+  if (run.exhT <= 0 && run.parts.length < 90) {
+    run.exhT = 0.05;
+    run.parts.push({ x: run.px - 12, y: run.py - 1, vx: -60, vy: 0, t: 0.2, life: 0.2, col: hot ? SURGE : DUSK, sz: 2 });
+  }
+
+  /* contextual hints, each once, one line (UX 5) */
+  if (!(run.hints & 1)) {
+    if (run.t >= 4 && run.t <= 8) { if (run.surgeT <= 0) { run.hints |= 1; showHint("TOUCH THE RIBBON TO SUPERCHARGE YOUR GUNS."); } }
+    else if (run.t > 8) run.hints |= 1;
+  }
+
+  updateFx(dt);
+
+  /* the 90 s tape runs out */
+  if (run.clock <= 0) { run.clock = 0; gameOver(); }
+}
+
+function update(dt) {
+  animT += dt;
+  if (state === "TITLE") return;
+  if (state === "LOADING") { loadT += dt; if (loadT >= TUNE.LOAD_T) state = "PLAY"; return; }
+  if (state === "PAUSED") return;
+  if (state === "WIN" || state === "OVER") {
+    if (resultGuard > 0) { resultGuard -= dt; if (resultGuard < 0) resultGuard = 0; }
+    if (run) updateFx(dt);
+    return;
+  }
+  if (state === "PLAY") updatePlay(dt);
+}
+
+/* ======================================================================
+   DRAW
+   ====================================================================== */
+function drawShip(px, py, hot, flipT, invuln) {
+  var step = 0, al = 1;
+  if (flipT > 0) step = Math.min(7, Math.floor((TUNE.FLIP_T - flipT) / (TUNE.FLIP_T / 8)));
+  if (invuln > 0 && Math.floor(invuln * 10) % 2 === 0) al = 0.4;
+  px = R(px); py = R(py);
+  if (hot) boxOut(px - 10, py - 4, 20, 7, SURGE);          /* 1-px SURGE rim on the hull bbox */
+  ctx.globalAlpha = al;
+  ctx.save();
+  ctx.translate(px, py);
+  if (step) ctx.rotate(step * Math.PI / 4);                /* 8-step 45 deg cartwheel */
+  ctx.fillStyle = BONE;
+  ctx.fillRect(-8, -2, 15, 4);                             /* body */
+  ctx.fillRect(7, -1, 2, 2);                               /* nose */
+  ctx.fillRect(-4, 2, 7, 1);                               /* wing rail */
+  ctx.fillRect(-9, -4, 2, 3);                              /* tail fin */
+  ctx.fillStyle = CHROME; ctx.fillRect(-2, -4, 4, 2);      /* canopy */
+  ctx.fillStyle = DUSK; ctx.fillRect(-8, 2, 16, 1);        /* trim */
+  ctx.fillStyle = hot ? SURGE : DUSK; ctx.fillRect(-10, -1, 1, 2);  /* nozzle */
+  ctx.restore();
+  ctx.globalAlpha = 1;
+  boxOut(px - 4, py - 4, 8, 8, BONE);                      /* the 8x8 BONE hitbox: never rotates, never blinks */
+  fill(px - 1, py - 1, 2, 2, BONE);
+}
+function drawSpool(x, y, spinT) {
+  var q;
+  x = R(x); y = R(y);
+  fill(x - 6, y - 6, 12, 2, POD); fill(x - 6, y + 4, 12, 2, POD);
+  fill(x - 6, y - 6, 2, 12, POD); fill(x + 4, y - 6, 2, 12, POD);
+  fill(x - 4, y - 4, 8, 8, VOID);
+  fill(x - 2, y - 2, 4, 4, POD);
+  fill(x - 1, y - 1, 2, 2, CHROME);
+  q = Math.floor(spinT * 4) % 4;
+  if (q < 0) q += 4;
+  if (q === 0) fill(x - 1, y - 3, 2, 1, CHROME);
+  else if (q === 1) fill(x + 2, y - 1, 1, 2, CHROME);
+  else if (q === 2) fill(x - 1, y + 2, 2, 1, CHROME);
+  else fill(x - 3, y - 1, 1, 2, CHROME);
+}
+function drawShot(s) {
+  var x = R(s.x), y = R(s.y);
+  if (s.kind === 2) {
+    if (s.hot) { fill(x - 9, y - 4, 18, 8, BONE); fill(x - 8, y - 3, 16, 5, SURGE); }
+    else { fill(x - 8, y - 3, 16, 6, DUSK); fill(x - 7, y - 2, 14, 4, BONE); fill(x - 6, y - 1, 12, 1, CHROME); }
+  } else if (s.kind === 3) {
+    if (s.hot) { fill(x - 4, y - 4, 9, 9, BONE); fill(x - 1, y - 3, 2, 7, SURGE); fill(x - 3, y - 1, 7, 2, SURGE); }
+    else { fill(x - 3, y - 3, 7, 7, DUSK); fill(x - 1, y - 2, 2, 5, BONE); fill(x - 2, y - 1, 5, 2, BONE); }
+  } else {
+    if (s.hot) { fill(x - 5, y - 3, 10, 6, BONE); fill(x - 4, y - 2, 8, 4, SURGE); }
+    else { fill(x - 4, y - 3, 8, 5, DUSK); fill(x - 3, y - 2, 6, 3, BONE); }
+  }
+}
+function drawFoe(f) {
+  var x = R(f.x), y = R(f.y), i, j, len, cxp, cyp, ang, lost;
+  if (f.type === "hiss" || f.type === "row") {
+    fill(x - 5, y - 5, 10, 10, ALARM);
+    fill(x - 3, y - 3, 2, 2, VOID);
+    fill(x + 3, y - 5, 2, 2, VOID);
+    fill(x + 3, y + 3, 2, 2, VOID);
+  } else if (f.type === "drop") {
+    fill(x - 3, y - 3, 6, 6, ALARM);
+    fill(x - 1, y - 1, 2, 2, (f.armed && Math.floor(run.t * 60) % 2 === 0) ? ALARM : VOID);
+  } else if (f.type === "head") {
+    fill(x - 8, y + 14, 16, 2, CHROME);         /* base plate on the ribbon */
+    fill(x - 6, y + 6, 12, 8, DUSK);            /* pedestal */
+    fill(x - 6, y - 6, 12, 12, f.flash > 0 ? SURGE : ALARM);
+    fill(x - 2, y - 2, 4, 2, VOID);             /* read-head slit */
+  } else if (f.type === "core") {
+    fill(x - 36, y - 32, 72, 64, DUSK);         /* roller body */
+    fill(x - 36, y - 32, 72, 2, CHROME);
+    fill(x - 36, y + 30, 72, 2, CHROME);
+    ang = Math.floor(run.t * 6) * (Math.PI / 30);   /* 10 deg steps at 60 deg/s */
+    ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
+    ctx.fillStyle = CHROME;
+    ctx.fillRect(-28, -1, 56, 2);
+    ctx.rotate(Math.PI / 3); ctx.fillRect(-28, -1, 56, 2);
+    ctx.rotate(Math.PI / 3); ctx.fillRect(-28, -1, 56, 2);
+    ctx.restore();
+    fill(x - 18, y - 18, 36, 36, f.flash > 0 ? SURGE : ALARM);
+    fill(x - 6, y - 2, 12, 4, VOID);
+    lost = TUNE.CORE_HP - Math.max(0, f.hp);    /* SURGE cracks: 6 x 10 px = 60 HP, no health bar */
+    var spots = [[-15, -12], [8, -15], [-16, 6], [6, 9], [-6, -16], [12, -4]];
+    for (i = 0; i < 6; i++) {
+      len = clamp(lost - i * 10, 0, 10);
+      for (j = 0; j < len; j++) {
+        cxp = x + spots[i][0] + j;
+        cyp = y + spots[i][1] + ((j % 3 === 0) ? -1 : 0);
+        if (Math.abs(cxp - x) <= 17 && Math.abs(cyp - y) <= 17) fill(cxp, cyp, 1, 1, SURGE);
+      }
+    }
+  }
+}
+
+/* the lane: sc = scroll in world px, ta = animation clock (cosmetic) */
+function drawWorld(sc, ta) {
+  var i, j, x, y, x1, t0, p, sx0, sx1, pt, pb, w0, wx2, sx2, hsx, k, kk, sx, pw, ph, PER, po, ro, tg, hot, e, part, pp;
+  hot = run.surgeT > 0;
+  ctx.fillStyle = VOID; ctx.fillRect(0, 0, W, H);
+
+  /* layer 0: back-plate dots locked to the ribbon */
+  ctx.fillStyle = DUSK;
+  for (x = -mod(sc, 48); x < W; x += 48)
+    for (y = 44; y < 244; y += 48) ctx.fillRect(R(x), y, 1, 1);
+
+  /* layer 1: far pylons, 40 px/s */
+  PER = 15 * 84; po = mod(ta * 40, PER);
+  ctx.fillStyle = DUSK;
+  for (k = 0; k <= 16; k++) {
+    kk = k % 15;
+    sx = k * 84 + ((kk * 53) % 29) - po;
+    if (sx < -12 || sx > W) continue;
+    pw = 6 + ((kk * 7) % 5); ph = 24 + ((kk * 17) % 65);
+    ctx.fillRect(R(sx), 250 - ph, pw, ph);
+  }
+
+  /* layer 2: mid rails, 90 px/s */
+  ro = mod(ta * 90, 64);
+  ctx.fillStyle = DUSK;
+  for (x = -ro; x < W; x += 64) ctx.fillRect(R(x), 96, 40, 2);
+  for (x = -ro - 32; x < W; x += 64) ctx.fillRect(R(x), 148, 40, 2);
+
+  /* layer 3: the RIBBON (190 px/s) - merged single-pixel columns */
+  x = 0;
+  while (x < W) {
+    t0 = topAt(sc + x + 0.5);
+    x1 = x + 1;
+    while (x1 < W && topAt(sc + x1 + 0.5) === t0) x1++;
+    fill(x, t0, x1 - x, LANE_B - t0, OXIDE);          /* body */
+    fill(x, t0 + 6, x1 - x, 1, DUSK);                 /* tape glue line */
+    fill(x, t0, x1 - x, 1, CHROME);                   /* THE flip line, unbroken */
+    x = x1;
+  }
+  /* sprocket dashes, ribbon space */
+  ctx.fillStyle = DUSK;
+  w0 = Math.floor(sc / 16) * 16;
+  for (wx2 = w0; wx2 < sc + W; wx2 += 16) {
+    sx2 = R(wx2 - sc);
+    if (sx2 < -4 || sx2 >= W) continue;
+    ctx.fillRect(sx2, topAt(wx2) + 14, 4, 2);
+  }
+  /* guide-post side faces */
+  for (i = 0; i < POSTS.length; i++) {
+    p = POSTS[i];
+    sx0 = p.x0 - sc; sx1 = p.x1 - sc;
+    if (sx1 < 0 || sx0 > W) continue;
+    pt = tops[p.slot] - p.proud; pb = tops[p.slot];
+    fill(sx0, pt + 1, 1, pb - pt - 1, CHROME);
+    fill(sx1 - 1, pt + 1, 1, pb - pt - 1, CHROME);
+  }
+  /* start half-reel, world x 0-24 (backdrop) */
+  hsx = R(-sc);
+  if (hsx > -26 && hsx < W) {
+    fill(hsx, 224, 24, 24, DUSK);
+    fill(hsx + 8, 232, 8, 8, VOID);
+    fill(hsx + 11, 224, 2, 8, VOID); fill(hsx + 11, 240, 2, 8, VOID);
+    fill(hsx, 235, 8, 2, VOID); fill(hsx + 16, 235, 8, 2, VOID);
+  }
+  /* dead core: cut to a VOID hole */
+  if (run.bossHole) fill(run.bossHole.x - 36, run.bossHole.y - 32, 72, 64, VOID);
+
+  /* TRACK ROW telegraph: 5 CHROME ticks + 1-px vertical line */
+  for (i = 0; i < run.teles.length; i++) {
+    tg = run.teles[i];
+    fill(tg.x, R(tg.ys[0]) - 6, 1, R(tg.ys[tg.ys.length - 1]) - R(tg.ys[0]) + 13, CHROME);
+    for (j = 0; j < tg.ys.length; j++) fill(tg.x, R(tg.ys[j]) - 1, 8, 1, CHROME);
+  }
+
+  /* SPOOLs, foes, enemy shots, player shots */
+  for (i = 0; i < run.spools.length; i++) drawSpool(run.spools[i].x, run.spools[i].y, run.spools[i].spin);
+  for (i = 0; i < run.foes.length; i++) { if (!run.foes[i].dead && !run.foes[i].gone) drawFoe(run.foes[i]); }
+  for (i = 0; i < run.eshots.length; i++) {
+    e = run.eshots[i];
+    fill(R(e.x) - 2, R(e.y) - 2, 4, 4, ALARM);
+    fill(R(e.x) - 2, R(e.y) - 2, 1, 1, VOID);
+  }
+  for (i = 0; i < run.shots.length; i++) drawShot(run.shots[i]);
+
+  /* particles: alpha 1 -> 0.5 only */
+  for (i = 0; i < run.parts.length; i++) {
+    part = run.parts[i];
+    ctx.globalAlpha = (part.t / part.life > 0.5) ? 1 : 0.5;
+    fill(R(part.x - part.sz / 2), R(part.y - part.sz / 2), part.sz, part.sz, part.col);
+  }
+  ctx.globalAlpha = 1;
+
+  /* muzzle flash + PATCH */
+  if (run.muzzleT > 0) fill(run.px + 8, run.py - 1, 3, 3, hot ? SURGE : BONE);
+  drawShip(run.px, run.py, hot, run.flipT, run.invuln);
+
+  /* SKIP flash: 1-px SURGE line 24 px on the contact edge */
+  if (run.skipLineT > 0) fill(run.px - 12, run.skipY, 24, 1, SURGE);
+
+  /* popups float up 10 px over 0.40 s */
+  for (i = 0; i < run.pops.length; i++) {
+    pp = run.pops[i];
+    txt(pp.txt, pp.x, R(pp.y - 10 * (1 - pp.t / 0.40)), pp.col, "center", 8, true);
+  }
+
+  /* boss death band */
+  if (run.winBand > 0) fill(0, 118, W, 2, SURGE);
+
+  /* banner: LANE 01, t 0-4 s */
+  if ((state === "PLAY" || state === "PAUSED") && run.t < 4) {
+    ctx.font = "16px monospace"; ctx.textBaseline = "middle"; ctx.textAlign = "center";
+    ctx.fillStyle = VOID; ctx.fillText("LANE 01", 239, 70); ctx.fillText("LANE 01", 241, 70);
+    ctx.fillText("LANE 01", 240, 69); ctx.fillText("LANE 01", 240, 71);
+    ctx.fillStyle = BONE; ctx.fillText("LANE 01", 240, 70);
+  }
+
+  /* hint line + bottom rule */
+  if (run.hintT > 0 && run.hintTxt) txt(run.hintTxt, 6, HINT_Y, CHROME, "left", 8, false);
+  fill(0, 268, W, 1, DUSK);
+}
+
+function drawHUD() {
+  var i, x, hot, hi, wtag, wcol, tcol;
+  fill(0, 0, W, 24, VOID);
+  fill(0, 23, W, 1, CHROME);
+  /* 3 reels */
+  for (i = 0; i < 3; i++) {
+    x = 4 + i * 8;
+    if (i < run.lives) { boxOut(x, 9, 6, 6, CHROME); fill(x + 2, 11, 2, 2, BONE); }
+    else boxOut(x, 9, 6, 6, DUSK);
+  }
+  txt("SCORE " + pad(run.score, 6), 32, 11, BONE, "left", 8, false);
+  hi = Math.max(best, run.score);
+  txt("HI " + pad(hi, 6), 96, 11, (run.score > best ? BONE : CHROME), "left", 8, false);
+  /* SURGE meter */
+  hot = run.surgeT > 0;
+  txt("SURGE", 156, 11, hot ? SURGE : CHROME, "left", 8, false);
+  fill(184, 15, 40, 5, DUSK);
+  if (hot) fill(184, 15, Math.round(40 * run.surgeT / TUNE.SURGE_T), 5, SURGE);
+  /* weapon tag + POD timer */
+  wtag = "--"; wcol = CHROME;
+  if (run.mode === 1) { wtag = "S SPREAD"; wcol = POD; }
+  else if (run.mode === 2) { wtag = "L LANCE"; wcol = POD; }
+  else if (run.mode === 3) { wtag = "R RICOCHET"; wcol = POD; }
+  txt(wtag, 230, 11, wcol, "left", 8, false);
+  fill(230, 17, 48, 3, DUSK);
+  if (run.mode) fill(230, 17, Math.round(48 * run.modeT / TUNE.MODE_T), 3, POD);
+  /* TIME + tape bar */
+  tcol = run.clock < 15 ? ALARM : CHROME;
+  txt("TIME " + pad(Math.ceil(run.clock), 2), 356, 11, tcol, "left", 8, false);
+  fill(394, 14, 80, 6, DUSK);
+  fill(394, 14, Math.round(80 * clamp(run.clock / TUNE.RUN_TIME, 0, 1)), 6, tcol);
+}
+
+function drawTitle() {
+  var x, y, rowsL, rowsR, i;
+  fill(0, 0, W, H, VOID);
+  /* cassette loading border at <= 0.30 */
+  ctx.globalAlpha = 0.30;
+  for (x = 5; x < 474; x += 8) {
+    ctx.fillStyle = (((x - 5) / 8) % 2 === 0) ? SURGE : CHROME;
+    ctx.fillRect(x, 5, 4, 8); ctx.fillRect(x, 257, 4, 8);
+  }
+  for (y = 5; y < 264; y += 8) {
+    ctx.fillStyle = (((y - 5) / 8) % 2 === 0) ? SURGE : CHROME;
+    ctx.fillRect(5, y, 8, 4); ctx.fillRect(467, y, 8, 4);
+  }
+  ctx.fillStyle = CHROME;
+  ctx.fillRect(4, 4, W - 8, 1); ctx.fillRect(4, 265, W - 8, 1);
+  ctx.fillRect(4, 4, 1, 262); ctx.fillRect(475, 4, 1, 262);
+  ctx.fillStyle = SURGE;
+  ctx.fillRect(13, 13, W - 26, 1); ctx.fillRect(13, 256, W - 26, 1);
+  ctx.fillRect(13, 13, 1, 244); ctx.fillRect(466, 13, 1, 244);
+  ctx.globalAlpha = 1;
+
+  bigText("CRASH LOADER", 240, 38, BONE, 16);
+  txt("BOUNCE TO RELOAD", 240, 60, SURGE, "center", 8, true);
+  txt("Crash on purpose. Bounce off the ribbon to supercharge your guns.", 240, 76, BONE, "center", 8, true);
+  if (mod(animT, 1) < 0.5) txt("READY.", 240, 94, SURGE, "center", 8, true);
+  if (mod(animT, 2) < 1) txt("PRESS SPACE TO PLAY", 240, 106, BONE, "center", 8, true);
+  txt("HI " + pad(best, 6), 240, 122, CHROME, "center", 8, true);
+
+  /* real controls, verbatim (UX 4a) */
+  rowsL = ["ARROWS/WASD  STEER", "SPACE        FIRE", "SPACE/ENTER  START", "P            PAUSE", "R            RESTART"];
+  rowsR = ["PAD: D-PAD = STEER", "A = FIRE", "B/START = START", "Y = PAUSE", "X = RESTART"];
+  for (i = 0; i < 5; i++) {
+    txt(rowsL[i], 60, 140 + i * 10, BONE, "left", 8, false);
+    txt(rowsR[i], 274, 140 + i * 10, CHROME, "left", 8, false);
+  }
+
+  /* mini lane vignette (title art): ribbon + post + spool + hiss + erase head + PATCH on SURGE */
+  fill(14, 236, 452, 18, OXIDE);
+  fill(14, 242, 452, 1, DUSK);
+  ctx.fillStyle = DUSK;
+  for (x = 22; x < 464; x += 16) ctx.fillRect(x, 248, 4, 2);
+  fill(14, 236, 452, 1, CHROME);
+  fill(84, 224, 20, 12, OXIDE); fill(84, 224, 20, 1, CHROME); fill(84, 225, 1, 11, CHROME); fill(103, 225, 1, 11, CHROME);
+  fill(300, 228, 16, 8, OXIDE); fill(300, 228, 16, 1, CHROME); fill(300, 229, 1, 7, CHROME); fill(315, 229, 1, 7, CHROME);
+  drawSpool(150, 214, animT * 1.0);
+  fill(224 - 5, 218 - 5, 10, 10, ALARM); fill(224 - 3, 218 - 3, 2, 2, VOID); fill(224 + 3, 218 - 5, 2, 2, VOID); fill(224 + 3, 218 + 3, 2, 2, VOID);
+  fill(336 - 8, 236 - 2, 16, 2, CHROME); fill(336 - 6, 236 - 10, 12, 8, DUSK); fill(336 - 6, 236 - 22, 12, 12, ALARM); fill(336 - 2, 236 - 18, 4, 2, VOID);
+  drawShip(404, 230, true, 0, 0);
+}
+
+function drawPaused() {
+  drawWorld(run.t * TUNE.SCROLL, run.t);
+  drawHUD();
+  ctx.globalAlpha = 0.60;
+  ctx.fillStyle = VOID; ctx.fillRect(0, LANE_T, W, 226);
+  ctx.globalAlpha = 1;
+  bigText("PAUSED", 240, 112, BONE, 16);
+  txt("P: RESUME", 240, 140, BONE, "center", 8, true);
+  txt("R: RESTART", 240, 152, CHROME, "center", 8, true);
+}
+
+function drawResult(isWin) {
+  var i, x, w, baseY, yy, cols;
+  ctx.save();
+  if (run.shakeT > 0) ctx.translate((Math.floor(animT * 60) % 2 === 0) ? run.shake : -run.shake, 0);
+  drawWorld(run.t * TUNE.SCROLL, run.t);
+  ctx.restore();
+  /* opaque result panel on top of the frozen lane */
+  fill(96, 28, 288, 208, VOID);
+  boxOut(96, 28, 288, 208, CHROME);
+  if (isWin) {
+    drawSpool(184, 50, animT * 2.5);
+    drawSpool(296, 50, animT * 2.5);
+    bigText("WIN", 240, 50, BONE, 16);
+    txt("LOAD COMPLETE", 240, 74, SURGE, "center", 10, true);
+    fill(118, 84, 244, 1, SURGE);
+    txt("KILLS +" + run.bankKills, 240, 100, BONE, "center", 10, false);
+    txt("CORE +" + run.bankCore, 240, 115, BONE, "center", 10, false);
+    txt("TIME +" + run.bankTime, 240, 130, BONE, "center", 10, false);
+    txt("LIVES x" + run.lives + " +" + run.bankLives, 240, 145, BONE, "center", 10, false);
+    txt("SCORE " + pad(run.score, 6), 240, 168, SURGE, "center", 10, true);
+    if (run.newBest) txt("NEW BEST", 240, 186, SURGE, "center", 10, true);
+    txt("SPACE/ENTER: REPLAY  R: REPLAY", 240, 216, CHROME, "center", 8, false);
+  } else {
+    /* tape spaghetti: 3 OXIDE waves, CHROME highlight on the top wave */
+    for (w = 0; w < 3; w++) {
+      baseY = 164 + w * 16;
+      for (x = 100; x < 380; x += 2) {
+        yy = baseY + Math.round(6 * Math.sin(x * 0.055 + w * 1.9));
+        fill(x, yy, 2, 2, OXIDE);
+        if (w === 0) fill(x, yy - 1, 2, 1, CHROME);
+      }
+    }
+    bigText("GAME OVER", 240, 50, ALARM, 16);
+    txt("TAPE JAM", 240, 74, BONE, "center", 10, true);
+    fill(118, 84, 244, 1, OXIDE);
+    txt("SCORE " + pad(run.score, 6), 240, 104, BONE, "center", 10, false);
+    txt("HI " + pad(best, 6), 240, 120, CHROME, "center", 10, false);
+    if (run.newBest) txt("NEW BEST", 240, 136, SURGE, "center", 10, true);
+    txt("SPACE/ENTER: REPLAY  R: REPLAY", 240, 216, CHROME, "center", 8, true);
+  }
+}
+
+function render() {
+  ctx.imageSmoothingEnabled = false;
+  if (state === "TITLE") { drawTitle(); return; }
+  if (state === "LOADING") {
+    drawWorld(loadT * TUNE.SCROLL * 3, loadT * 3);              /* cosmetic spool-up, clock stays 90 */
+    txt("LOADING LANE...", 240, 128, BONE, "center", 8, true);
+    fill(190, 142, 100, 3, DUSK);
+    fill(190, 142, Math.round(100 * clamp(loadT / TUNE.LOAD_T, 0, 1)), 3, SURGE);
+    return;
+  }
+  if (state === "PAUSED") { drawPaused(); return; }
+  if (state === "WIN" || state === "OVER") { drawResult(state === "WIN"); return; }
+  ctx.save();
+  if (run.shakeT > 0) ctx.translate((Math.floor(animT * 60) % 2 === 0) ? run.shake : -run.shake, 0);
+  drawWorld(run.t * TUNE.SCROLL, run.t);
+  ctx.restore();
+  drawHUD();
+}
+
+/* ======================================================================
+   INPUT (keyboard + SharpMind Arcade pad, which emits these key codes)
+   D-pad/left stick = arrows; A = Space; B/Start = Enter; Y = P; X = R.
+   ====================================================================== */
+var PREV = { ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1, Space: 1, Enter: 1 };
+
+function keyPress(k) {
+  if (k === "KeyP") {                                  /* pause / resume only */
+    if (state === "PLAY") state = "PAUSED";
+    else if (state === "PAUSED") state = "PLAY";
+    return;
+  }
+  if (k === "KeyR") {                                  /* instant restart where it is allowed */
+    if (state === "PLAY" || state === "PAUSED") { startLoading(); return; }
+    if ((state === "WIN" || state === "OVER") && resultGuard <= 0) { startLoading(); return; }
+    return;
+  }
+  if (state === "TITLE") { if (k === "Space" || k === "Enter") startLoading(); return; }
+  if (state === "WIN" || state === "OVER") {
+    if (resultGuard <= 0 && (k === "Space" || k === "Enter" || k === "KeyR")) startLoading();
+    return;
+  }
+  if (state === "PLAY" && k === "Space") { if (run) run.fireTap = 0.08; }   /* a tap always fires */
+}
+window.addEventListener("keydown", function (e) {
+  var k = e.code;
+  if (PREV[k]) e.preventDefault();
+  down[k] = true;
+  if (e.repeat) return;                                /* held keys fire, never skip a screen */
+  keyPress(k);
+});
+window.addEventListener("keyup", function (e) { down[e.code] = false; });
+function autoPause() { down = {}; if (state === "PLAY") state = "PAUSED"; }
+window.addEventListener("blur", autoPause);
+document.addEventListener("visibilitychange", function () { if (document.hidden) autoPause(); });
+
+/* ======================================================================
+   FIXED 60 Hz LOOP
+   ====================================================================== */
+var last = 0, acc = 0, STEP = 1 / 60;
+function frame(ts) {
+  if (!last) last = ts;
+  var dt = (ts - last) / 1000; last = ts;
+  if (dt > 0.25) dt = 0.25;
+  if (dt < 0) dt = 0;
+  acc += dt;
+  var guard = 0;
+  while (acc >= STEP && guard < 8) { update(STEP); acc -= STEP; guard++; }
+  if (acc > STEP) acc = 0;
+  render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* read-only probe for QA / playtests (no gameplay effect) */
+window.__cl = function () {
+  return {
+    state: state, t: run ? run.t : 0, clock: run ? run.clock : 0, score: run ? run.score : 0,
+    lives: run ? run.lives : 0, surge: run ? run.surgeT : 0, mode: run ? run.mode : 0,
+    modeT: run ? run.modeT : 0, chain: run ? run.chain : 0,
+    bossHp: run && run.boss ? run.boss.hp : -1, foes: run ? run.foes.length : 0,
+    shots: run ? run.shots.length : 0, spools: run ? run.spools.length : 0,
+    x: run ? run.px : 0, y: run ? run.py : 0, best: best, guard: resultGuard
+  };
+};
+</script>
+</body>
+</html>
