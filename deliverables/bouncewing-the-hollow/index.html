@@ -1,0 +1,1058 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BOUNCEWING - The Hollow</title>
+<style>
+  html,body{margin:0;height:100%;background:#0B0A14;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{display:block;background:#0B0A14;image-rendering:pixelated;image-rendering:crisp-edges}
+</style>
+</head>
+<body>
+<canvas id="c" width="480" height="270"></canvas>
+<script>
+"use strict";
+/* ======================================================================
+   BOUNCEWING  -  cabinet 07  -  SharpMind Entertainment
+   World: THE HOLLOW.  Hook: BOUNCE STREAK -> RICOCHET BOLT.
+   Built from unit-ideation/role-concept.md, role-world.md,
+   unit-design/role-systems.md, role-ux.md, unit-art/role-art-2d.md.
+   Self-contained: no libraries, no assets, no network. 8 inks only.
+   ====================================================================== */
+
+/* ---- 8 inks, one job each ---- */
+var VOID = "#0B0A14", TEAL = "#17A398", CREAM = "#F4E9C8", CRIMSON = "#D42B3B",
+    ORANGE = "#F07818", MAGENTA = "#C33FB0", GOLD = "#F2C43D", LIME = "#7FE05A";
+
+var W = 480, H = 270, ARENA = 960, MAX_WASPS = 4, MAX_SEEDS = 8, STEP = 1 / 60;
+
+/* ---- one tunables block ---- */
+var T = {
+  RUN_TIME: 90, LIVES: 3,
+  THRUST: 700, CAP: 260, CAP_BOOST: 330, VCAP: 220, DRAG: 0.6,
+  BOUNCE_CD: 0.18, BOUNCE_MINV: 140,
+  FIRE_CD: 0.20, FIRE_CD_RAPID: 0.10,
+  SHOT_V: 380, BOLT_V: 420, BOLT_LIFE: 2.0,
+  UPGRADE_T: 10.0,
+  WASP_CAP: 130, WASP_DIVE: 170, WASP_ACC: 260, WASP_TELE: 0.5,
+  SEED_GRAV: 240, SEED_VY: 60, SEED_LIFE: 4.0, SEED_CD: 2.2, SEED_RANGE: 120,
+  CORE_HP: 24, CORE_X: 480, CORE_Y: 96,
+  RESPAWN_HIDE: 0.8, INVULN: 1.5, RESPAWN_X: 480, RESPAWN_Y: 150,
+  GUARD: 0.35,
+  P_FIGHTER: 100, P_BOLT: 200, P_RESCUE: 500, P_CORE: 2000
+};
+
+var CLOCK_SPAWNS = [3, 10, 17, 24, 31, 38, 45, 52, 59, 66, 73, 80];
+
+/* ---- terrain: axis-aligned rects [x0,x1) x [y0,y1); 's' = seam faces ---- */
+var TER = [
+  { x0: 0,   x1: 960, y0: 20,  y1: 27,  s: "b" },   /* ceiling beam      */
+  { x0: 0,   x1: 960, y0: 248, y1: 270, s: "t" },   /* floor base        */
+  { x0: 0,   x1: 7,   y0: 27,  y1: 248, s: "r" },   /* end wall L        */
+  { x0: 954, x1: 960, y0: 27,  y1: 248, s: "l" },   /* end wall R        */
+  { x0: 96,  x1: 176, y0: 228, y1: 248, s: "all" }, /* floor rise 1      */
+  { x0: 366, x1: 434, y0: 228, y1: 248, s: "all" }, /* floor rise 2      */
+  { x0: 680, x1: 724, y0: 232, y1: 248, s: "all" }, /* floor rise 3      */
+  { x0: 216, x1: 284, y0: 20,  y1: 60,  s: "all" }, /* ceiling spur 1    */
+  { x0: 440, x1: 500, y0: 20,  y1: 60,  s: "all" }, /* ceiling spur 0    */
+  { x0: 530, x1: 606, y0: 20,  y1: 56,  s: "all" }, /* ceiling spur 2    */
+  { x0: 816, x1: 884, y0: 20,  y1: 60,  s: "all" }, /* ceiling spur 3    */
+  { x0: 300, x1: 316, y0: 168, y1: 248, s: "all" }, /* pillar 1          */
+  { x0: 760, x1: 776, y0: 192, y1: 248, s: "all" }, /* pillar 2          */
+  { x0: 236, x1: 292, y0: 112, y1: 120, s: "all" }, /* ridge shelf A     */
+  { x0: 610, x1: 662, y0: 146, y1: 154, s: "all" }  /* ridge shelf B     */
+];
+
+/* ---- rigger anchors: 6, alternating floor / ceiling ---- */
+var RIGGERS = [
+  { x: 120, y: 212 }, { x: 250, y: 60 }, { x: 400, y: 212 },
+  { x: 560, y: 56 },  { x: 700, y: 216 }, { x: 850, y: 60 }
+];
+var UPGRADES = ["TWIN SHOT", "RAPID FIRE", "SHIELD", "SPEED BOOST", "TWIN SHOT", "RAPID FIRE"];
+
+/* ---- canvas ---- */
+var cv = document.getElementById("c"), ctx = cv.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+function fit() {
+  var s = Math.min(window.innerWidth / W, window.innerHeight / H);
+  if (s >= 1) s = Math.floor(s); else s = Math.max(0.25, s);
+  cv.style.width = Math.round(W * s) + "px";
+  cv.style.height = Math.round(H * s) + "px";
+}
+window.addEventListener("resize", fit);
+fit();
+
+/* ---- helpers ---- */
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function pad6(n) { var s = String(Math.max(0, Math.floor(n))); while (s.length < 6) s = "0" + s; return s; }
+function fill(x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
+function boxOut(x, y, w, h, c) {
+  fill(x, y, w, 1, c); fill(x, y + h - 1, w, 1, c);
+  fill(x, y, 1, h, c); fill(x + w - 1, y, 1, h, c);
+}
+function txt(str, x, y, col, align, size) {
+  size = size || 8;
+  ctx.font = size + "px monospace";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = align || "left";
+  ctx.fillStyle = col;
+  ctx.fillText(str, x, y);
+}
+function txtO(str, x, y, col, align, size) {
+  size = size || 8;
+  ctx.font = size + "px monospace";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = align || "left";
+  ctx.fillStyle = VOID;
+  ctx.fillText(str, x - 1, y); ctx.fillText(str, x + 1, y);
+  ctx.fillText(str, x, y - 1); ctx.fillText(str, x, y + 1);
+  ctx.fillStyle = col;
+  ctx.fillText(str, x, y);
+}
+function big(str, x, y, col, size) {
+  ctx.font = size + "px monospace";
+  ctx.textBaseline = "middle"; ctx.textAlign = "center";
+  ctx.fillStyle = VOID;
+  ctx.fillText(str, x - 1, y); ctx.fillText(str, x + 1, y);
+  ctx.fillText(str, x, y - 1); ctx.fillText(str, x, y + 1);
+  ctx.fillStyle = col;
+  ctx.fillText(str, x, y);
+}
+
+/* ---- star specks: 28 fixed, never adjacent (LCG, deterministic) ---- */
+var STARS = (function () {
+  var a = [], seed = 12345, i, x, y, ok, j;
+  function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+  for (i = 0; i < 28; i++) {
+    ok = false; x = 0; y = 0;
+    for (j = 0; j < 40 && !ok; j++) {
+      x = Math.floor(rnd() * 950); y = 30 + Math.floor(rnd() * 214);
+      ok = true;
+      for (var k = 0; k < a.length; k++) {
+        if (Math.abs(a[k].x - x) <= 1 && Math.abs(a[k].y - y) <= 1) { ok = false; break; }
+      }
+    }
+    a.push({ x: x, y: y });
+  }
+  return a;
+})();
+
+/* ================= state ================= */
+var state = "TITLE", run = null, best = 0, camX = 240, guard = 0, animT = 0, flashT = 0;
+var keys = {};
+
+try { best = parseInt(localStorage.getItem("bouncewing.best") || "0", 10) || 0; } catch (e) { best = 0; }
+if (!(best >= 0)) best = 0;
+function saveBest() { try { localStorage.setItem("bouncewing.best", String(best)); } catch (e) {} }
+
+function makeShip() {
+  return { x: T.RESPAWN_X, y: T.RESPAWN_Y, vx: 0, vy: 0, face: 1, alive: true,
+           bounceCd: 0, hideT: 0, invulnT: 0 };
+}
+function newRun() {
+  var r = {
+    t: 0, clock: T.RUN_TIME, score: 0, lives: T.LIVES, pips: 0, pipFlash: 0,
+    rescuers: 0, upgrade: "", upgradeT: 0,
+    ship: makeShip(), core: { hp: T.CORE_HP, unsealed: false, dead: false, flash: 0, hitT: 0 },
+    wasps: [], seeds: [], shots: [], riggers: [], parts: [], pops: [],
+    spawnIx: 0, queue: 0, fireT: 0,
+    kNormal: 0, kBolt: 0, corePts: 0,
+    banner: "", bannerT: 0, bannerCol: LIME,
+    hint: "", hintT: 0, hintQ: [], hintUsed: false, seenBounce: false, streakBannerDone: false,
+    seenSeed: false, seenUnseal: false, reviveT: 0, seamFlash: null,
+    why: "", newBest: false
+  };
+  var i;
+  for (i = 0; i < RIGGERS.length; i++) r.riggers.push({ x: RIGGERS[i].x, y: RIGGERS[i].y, taken: false, phase: i % 2 });
+  return r;
+}
+function resetRun() {
+  run = newRun(); camX = clamp(T.RESPAWN_X - 240, 0, 480);
+  guard = 0; flashT = 0;
+}
+
+/* ================= input ================= */
+function heldLeft() { return keys.ArrowLeft || keys.KeyA; }
+function heldRight() { return keys.ArrowRight || keys.KeyD; }
+function heldUp() { return keys.ArrowUp || keys.KeyW; }
+function heldDown() { return keys.ArrowDown || keys.KeyS; }
+
+window.addEventListener("keydown", function (e) {
+  var c = e.code;
+  if (c === "ArrowLeft" || c === "ArrowRight" || c === "ArrowUp" || c === "ArrowDown" ||
+      c === "Space" || c === "Enter") e.preventDefault();
+  keys[c] = true;
+  if (e.repeat) return;
+  if (c === "Space" || c === "Enter" || c === "KeyR" || c === "KeyP") {
+    if (state === "TITLE") {
+      if (c === "Space" || c === "Enter") startPlay();
+    } else if (state === "PLAY") {
+      if (c === "KeyP") state = "PAUSED";
+      else if (c === "KeyR") startPlay();
+    } else if (state === "PAUSED") {
+      if (c === "KeyP") state = "PLAY";
+      else if (c === "KeyR") startPlay();
+    } else if (state === "WIN" || state === "OVER") {
+      if (guard <= 0 && (c === "Space" || c === "Enter" || c === "KeyR")) startPlay();
+    }
+  }
+});
+window.addEventListener("keyup", function (e) { keys[e.code] = false; });
+window.addEventListener("blur", function () { if (state === "PLAY") state = "PAUSED"; });
+document.addEventListener("visibilitychange", function () {
+  if (document.hidden && state === "PLAY") state = "PAUSED";
+});
+
+function startPlay() { resetRun(); state = "PLAY"; }
+
+/* ================= terrain queries ================= */
+function hitTerrain(x, y, hw, hh) {
+  var i, r, dxl, dxr, dyt, dyb, d, nx, ny, sx, sy;
+  for (i = 0; i < TER.length; i++) {
+    r = TER[i];
+    if (x + hw <= r.x0 || x - hw >= r.x1 || y + hh <= r.y0 || y - hh >= r.y1) continue;
+    dxl = (x + hw) - r.x0; dxr = r.x1 - (x - hw);
+    dyt = (y + hh) - r.y0; dyb = r.y1 - (y - hh);
+    d = dxl; nx = -1; ny = 0;
+    if (dxr < d) { d = dxr; nx = 1; ny = 0; }
+    if (dyt < d) { d = dyt; nx = 0; ny = -1; }
+    if (dyb < d) { d = dyb; nx = 0; ny = 1; }
+    /* the seam point on the surface that was struck (seams sit on the inner face) */
+    if (ny === -1) { sx = clamp(x, r.x0 + 1, r.x1 - 1); sy = r.y0; }
+    else if (ny === 1) { sx = clamp(x, r.x0 + 1, r.x1 - 1); sy = r.y1 - 1; }
+    else if (nx === -1) { sx = r.x0; sy = clamp(y, r.y0 + 1, r.y1 - 1); }
+    else { sx = r.x1 - 1; sy = clamp(y, r.y0 + 1, r.y1 - 1); }
+    return { nx: nx, ny: ny, d: d, sx: sx, sy: sy };
+  }
+  return null;
+}
+function inTerrain(x, y, hw, hh) {
+  var i, r;
+  for (i = 0; i < TER.length; i++) {
+    r = TER[i];
+    if (x + hw <= r.x0 || x - hw >= r.x1 || y + hh <= r.y0 || y - hh >= r.y1) continue;
+    return r;
+  }
+  return null;
+}
+
+/* ================= particles / popups ================= */
+function spark(x, y, vx, vy, t, col, sz) {
+  if (run.parts.length >= 64) return;
+  run.parts.push({ x: x, y: y, vx: vx, vy: vy, t: t, life: t, col: col, sz: sz || 2, ring: 0 });
+}
+function ring(x, y, r0, r1, t, col) {
+  if (run.parts.length >= 64) return;
+  run.parts.push({ x: x, y: y, vx: 0, vy: 0, t: t, life: t, col: col, sz: 1, ring: 1, r0: r0, r1: r1 });
+}
+function pop(txtS, x, y, col) {
+  run.pops.push({ txt: txtS, x: clamp(Math.round(x), 54, W - 54), y: clamp(Math.round(y), 26, 246), t: 0.5, life: 0.5, col: col });
+}
+function showBanner(txtS, col, dur) {
+  run.banner = txtS; run.bannerCol = col; run.bannerT = dur;
+}
+function pushHint(txtS) { if (run.hintQ.length < 2) run.hintQ.push(txtS); }
+
+/* ================= the ship ================= */
+function speedCap() { return run.upgrade === "SPEED BOOST" ? T.CAP_BOOST : T.CAP; }
+
+function doBounce(nx, ny, contactX, contactY) {
+  var s = run.ship, cap = speedCap();
+  var dirS = Math.abs(s.vx) >= 20 ? (s.vx > 0 ? 1 : -1) : s.face;
+  if (ny !== 0) {
+    s.vy = -s.vy * 0.6;
+    if (s.vy * ny < T.BOUNCE_MINV) s.vy = ny * T.BOUNCE_MINV;
+  }
+  s.vx = -dirS * cap;
+  s.face = -dirS;
+  run.seamFlash = { x: contactX, y: contactY, nx: nx, ny: ny, t: 0.08 };
+  spark(contactX, contactY, -nx * 50, -ny * 50, 0.25, ORANGE, 2);
+  spark(contactX, contactY, nx * 30 - 40, ny * 30 - 40, 0.25, ORANGE, 2);
+  spark(contactX, contactY, nx * 40 + 30, ny * 40 - 50, 0.25, ORANGE, 2);
+  spark(contactX, contactY, -ny * 50, nx * 50, 0.25, ORANGE, 2);
+  spark(contactX, contactY, ny * 50, -nx * 50, 0.25, ORANGE, 2);
+  spark(contactX, contactY, -nx * 30, ny * 60, 0.25, ORANGE, 2);
+  run.ship.bounceCd = T.BOUNCE_CD;
+  run.seenBounce = true;
+  if (run.pips < 3) {
+    run.pips++;
+    run.pipFlash = 0.15;
+    if (run.pips === 3) {
+      if (!run.streakBannerDone) {
+        run.streakBannerDone = true;
+        showBanner("BOUNCE STREAK 3 — RICOCHET BOLT", LIME, 0.9);
+      } else {
+        pop("BOUNCE STREAK 3 — RICOCHET BOLT", s.x, s.y - 14, LIME);
+      }
+    }
+  }
+}
+
+function updateShip(dt) {
+  var s = run.ship, cap, ax = 0, ay = 0, h, hit;
+  if (!s.alive) {
+    s.hideT -= dt;
+    if (s.hideT <= 0) {
+      s.alive = true; s.x = T.RESPAWN_X; s.y = T.RESPAWN_Y; s.vx = 0; s.vy = 0;
+      s.face = 1; s.invulnT = T.INVULN; s.bounceCd = 0;
+    }
+    return;
+  }
+  if (s.invulnT > 0) s.invulnT -= dt;
+  if (s.bounceCd > 0) s.bounceCd -= dt;
+  cap = speedCap();
+
+  if (heldLeft()) ax -= 1;
+  if (heldRight()) ax += 1;
+  if (heldUp()) ay -= 1;
+  if (heldDown()) ay += 1;
+
+  if (ax !== 0) { s.vx += ax * T.THRUST * dt; s.face = ax; }
+  else { s.vx -= s.vx * T.DRAG * dt; }
+  if (s.vx > cap) s.vx = cap;
+  if (s.vx < -cap) s.vx = -cap;
+
+  if (ay !== 0) s.vy += ay * T.THRUST * dt;
+  else { s.vy -= s.vy * T.DRAG * dt; }
+  if (s.vy > T.VCAP) s.vy = T.VCAP;
+  if (s.vy < -T.VCAP) s.vy = -T.VCAP;
+
+  if (Math.abs(s.vx) >= 20) s.face = s.vx > 0 ? 1 : -1;
+
+  /* thrust flame */
+  if ((ax !== 0 || ay !== 0) && run.parts.length < 56) {
+    var fx = s.x - s.face * 11, fy = s.y;
+    if (Math.floor(animT * 60) % 2 === 0) {
+      spark(fx, fy + (Math.random() * 3 | 0) - 1, -s.face * 12, 0, 0.12, CRIMSON, 1);
+    }
+  }
+
+  s.x += s.vx * dt;
+  s.y += s.vy * dt;
+
+  h = hitTerrain(s.x, s.y, 4, 3);
+  if (h) {
+    s.x += h.nx * (h.d + 2);
+    s.y += h.ny * (h.d + 2);
+    if (s.bounceCd <= 0) doBounce(h.nx, h.ny, h.sx, h.sy);
+    else if (Math.abs(s.vx) > 20) { s.vx = Math.sign(s.vx) * speedCap(); }
+  }
+  s.x = clamp(s.x, 8, ARENA - 8);
+  s.y = clamp(s.y, 28, 246);
+}
+
+/* ================= shooting ================= */
+function pushShot(x, y, vx, vy, kind) {
+  run.shots.push({ x: x, y: y, vx: vx, vy: vy, kind: kind, t: kind === 1 ? T.BOLT_LIFE : 3.0, hitIds: [] });
+}
+function fire() {
+  var s = run.ship, f = s.face, y, i;
+  if (run.pips >= 3) {
+    run.pips = 0;
+    run.pipFlash = 0;
+    pushShot(s.x + f * 11, s.y, f * T.BOLT_V, 0, 1);
+    ring(s.x + f * 11, s.y, 3, 6, 0.08, LIME);
+  } else if (run.upgrade === "TWIN SHOT") {
+    for (i = -1; i <= 1; i += 2) {
+      y = s.y + i * 6;
+      pushShot(s.x + f * 11, y, f * T.SHOT_V, 0, 0);
+    }
+  } else {
+    pushShot(s.x + f * 11, s.y, f * T.SHOT_V, 0, 0);
+  }
+  run.fireT = run.upgrade === "RAPID FIRE" ? T.FIRE_CD_RAPID : T.FIRE_CD;
+}
+
+/* ================= enemies ================= */
+function spawnWasp() {
+  var w = { x: T.CORE_X, y: T.CORE_Y, vx: 0, vy: 0, tele: T.WASP_TELE, seedCd: 1.0 + 0.6 * (run.wasps.length % 3), dx: 1, dy: 0, id: Math.random() };
+  run.wasps.push(w);
+}
+function updateWasps(dt) {
+  var i, w, s = run.ship, dx, dy, d, capv, sp;
+  for (i = run.wasps.length - 1; i >= 0; i--) {
+    w = run.wasps[i];
+    if (w.tele > 0) { w.tele -= dt; continue; }
+    if (!s.alive) { w.vx *= 0.99; w.vy *= 0.99; }
+    else {
+      dx = s.x - w.x; dy = s.y - w.y;
+      d = Math.sqrt(dx * dx + dy * dy) || 1;
+      capv = d < 70 ? T.WASP_DIVE : T.WASP_CAP;
+      w.vx += (dx / d) * T.WASP_ACC * dt;
+      w.vy += (dy / d) * T.WASP_ACC * dt;
+      sp = Math.sqrt(w.vx * w.vx + w.vy * w.vy);
+      if (sp > capv) { w.vx = w.vx / sp * capv; w.vy = w.vy / sp * capv; }
+    }
+    w.x += w.vx * dt; w.y += w.vy * dt;
+    w.x = clamp(w.x, 10, ARENA - 10);
+    w.y = clamp(w.y, 30, 244);
+    /* keep wasps out of rock so they stay readable */
+    var tr = inTerrain(w.x, w.y, 5, 3);
+    if (tr) { w.x += (w.x < (tr.x0 + tr.x1) / 2) ? -3 : 3; w.y += (w.y < (tr.y0 + tr.y1) / 2) ? -3 : 3; }
+    /* heading snapshot for drawing (8-way) */
+    var a = Math.atan2(w.vy, w.vx), oct = Math.round(a / (Math.PI / 4));
+    w.dx = Math.round(Math.cos(oct * Math.PI / 4));
+    w.dy = Math.round(Math.sin(oct * Math.PI / 4));
+
+    /* drop a hot seed when close */
+    w.seedCd -= dt;
+    if (s.alive && w.seedCd <= 0 && run.seeds.length < MAX_SEEDS) {
+      dx = s.x - w.x; dy = s.y - w.y;
+      if (dx * dx + dy * dy < T.SEED_RANGE * T.SEED_RANGE) {
+        run.seeds.push({ x: w.x, y: w.y + 6, vx: w.vx * 0.2, vy: T.SEED_VY, t: T.SEED_LIFE });
+        w.seedCd = T.SEED_CD;
+        if (!run.seenSeed) { run.seenSeed = true; pushHint("SEEDS CAN'T BE SHOT — DODGE THEM."); }
+      }
+    }
+    /* ram */
+    if (s.alive && s.invulnT <= 0 && Math.abs(w.x - s.x) < 9 && Math.abs(w.y - s.y) < 6) {
+      run.wasps.splice(i, 1);
+      hitShip();
+    }
+  }
+}
+function updateSeeds(dt) {
+  var i, sd, s = run.ship;
+  for (i = run.seeds.length - 1; i >= 0; i--) {
+    sd = run.seeds[i];
+    sd.vy += T.SEED_GRAV * dt;
+    sd.x += sd.vx * dt; sd.y += sd.vy * dt;
+    sd.t -= dt;
+    if (sd.t <= 0 || inTerrain(sd.x, sd.y, 3, 3)) {
+      spark(sd.x, sd.y, 0, -20, 0.15, ORANGE, 2);
+      spark(sd.x + 2, sd.y, 20, 0, 0.15, ORANGE, 2);
+      run.seeds.splice(i, 1);
+      continue;
+    }
+    if (s.alive && s.invulnT <= 0 && Math.abs(sd.x - s.x) < 7 && Math.abs(sd.y - s.y) < 6) {
+      run.seeds.splice(i, 1);
+      hitShip();
+    }
+  }
+}
+
+/* ================= damage / scoring ================= */
+function hitShip() {
+  var s = run.ship, i, a;
+  if (run.upgrade === "SHIELD") {
+    run.upgrade = ""; run.upgradeT = 0;
+    ring(s.x, s.y, 12, 22, 0.2, LIME);
+    flashT = 0.08;
+    pop("SHIELD DOWN", s.x, s.y - 14, LIME);
+    return;
+  }
+  run.lives--;
+  run.pips = 0;
+  run.upgrade = ""; run.upgradeT = 0;
+  flashT = 0.08;
+  s.alive = false; s.hideT = T.RESPAWN_HIDE; s.invulnT = 0; s.vx = 0; s.vy = 0;
+  for (i = 0; i < 8; i++) {
+    a = i * Math.PI / 4;
+    spark(s.x, s.y, Math.cos(a) * 80, Math.sin(a) * 80, 0.3, CRIMSON, 2);
+  }
+  if (run.lives <= 0) { run.lives = 0; endRun(false, "THREE SHIPS LOST"); }
+}
+function killWasp(w, byBolt) {
+  var i, a;
+  for (i = 0; i < 6; i++) {
+    a = i * Math.PI / 3;
+    spark(w.x, w.y, Math.cos(a) * 60, Math.sin(a) * 60, 0.3, MAGENTA, 2);
+  }
+  ring(w.x, w.y, 5, 11, 0.2, MAGENTA);
+  if (byBolt) { run.kBolt++; run.score += T.P_BOLT; pop("+200", w.x, w.y - 10, LIME); }
+  else { run.kNormal++; run.score += T.P_FIGHTER; pop("+100", w.x, w.y - 10, CREAM); }
+}
+function hitCore(dmg) {
+  var c = run.core;
+  if (c.dead) return;
+  if (!c.unsealed) {
+    c.flash = 0.08;   /* sparks harmlessly, no score */
+    return;
+  }
+  c.hp -= dmg; c.flash = 0.08;
+  spark(T.CORE_X, T.CORE_Y, 0, -40, 0.08, CREAM, 2);
+  if (c.hp <= 0) {
+    c.hp = 0; c.dead = true;
+    run.score += T.P_CORE; run.corePts = T.P_CORE;
+    pop("+2000", T.CORE_X, T.CORE_Y - 24, CREAM);
+    ring(T.CORE_X, T.CORE_Y, 8, 28, 0.4, MAGENTA);
+    var i, a;
+    for (i = 0; i < 12; i++) {
+      a = i * Math.PI / 6;
+      spark(T.CORE_X, T.CORE_Y, Math.cos(a) * 90, Math.sin(a) * 90, 0.4, LIME, 2);
+    }
+    endRun(true, "HOLLOW CLEARED");
+  }
+}
+
+/* ================= collision: shots ================= */
+function updateShots(dt) {
+  var i, s, j, w, c = run.core, dead, hb;
+  for (i = run.shots.length - 1; i >= 0; i--) {
+    s = run.shots[i];
+    s.x += s.vx * dt;
+    s.t -= dt;
+    dead = false;
+    if (s.t <= 0) dead = true;
+    if (!dead && (s.x < 0 || s.x > ARENA)) dead = true;
+    if (!dead) {
+      hb = inTerrain(s.x, s.y, s.kind === 1 ? 8 : 3, s.kind === 1 ? 2 : 2);
+      if (hb) dead = true;
+    }
+    /* the Core */
+    if (!dead && Math.abs(s.x - T.CORE_X) < 12 + (s.kind === 1 ? 8 : 3) &&
+        Math.abs(s.y - T.CORE_Y) < 12 + 2) {
+      hitCore(s.kind === 1 ? 8 : 1);
+      dead = true;
+    }
+    if (!dead) {
+      for (j = run.wasps.length - 1; j >= 0; j--) {
+        w = run.wasps[j];
+        if (w.tele > 0) continue;
+        if (Math.abs(s.x - w.x) < 5 + (s.kind === 1 ? 8 : 3) && Math.abs(s.y - w.y) < 3 + 2) {
+          killWasp(w, s.kind === 1);
+          run.wasps.splice(j, 1);
+          if (s.kind !== 1) { dead = true; break; }     /* the bolt pierces on */
+        }
+      }
+    }
+    if (dead) run.shots.splice(i, 1);
+  }
+}
+
+/* ================= riggers ================= */
+function updateRiggers(dt) {
+  var i, r, s = run.ship, up;
+  for (i = 0; i < run.riggers.length; i++) {
+    r = run.riggers[i];
+    if (r.taken) continue;
+    if (s.alive && Math.abs(s.x - r.x) < 10 && s.y > r.y - 6 && s.y < r.y + 22) {
+      r.taken = true;
+      run.rescuers++;
+      run.score += T.P_RESCUE;
+      pop("+500", r.x, r.y - 10, CREAM);
+      ring(r.x, r.y + 8, 4, 20, 0.35, GOLD);
+      for (var k = 0; k < 8; k++) {
+        var a = k * Math.PI / 4;
+        spark(r.x, r.y + 8, Math.cos(a) * 70, Math.sin(a) * 70, 0.35, GOLD, 2);
+      }
+      up = UPGRADES[run.rescuers - 1];
+      run.upgrade = up; run.upgradeT = T.UPGRADE_T;
+      showBanner("RIGGER ABOARD — " + up, LIME, 0.9);
+      if (run.rescuers >= 6) {
+        run.core.unsealed = true;
+        showBanner("CORE UNSEALED", LIME, 0.9);
+        run.seenUnseal = true;
+        pushHint("THE CORE IS IN THE TOP DOME.");
+      }
+      run.queue++;
+    }
+  }
+}
+
+/* ================= the run ================= */
+function endRun(win, whyText) {
+  run.why = whyText;
+  if (run.score > best) { best = run.score; saveBest(); run.newBest = true; }
+  guard = T.GUARD;
+  state = win ? "WIN" : "OVER";
+}
+
+function updatePlay(dt) {
+  var s = run.ship, i, r, c = run.core;
+  run.t += dt;
+  run.clock -= dt;
+  if (run.clock <= 0) {
+    run.clock = 0;
+    if (!c.dead) { endRun(false, "THE HOLLOW SEALS"); return; }
+  }
+  if (flashT > 0) flashT -= dt;
+  if (run.pipFlash > 0) run.pipFlash -= dt;
+  if (run.bannerT > 0) { run.bannerT -= dt; if (run.bannerT <= 0) run.banner = ""; }
+  if (run.hintT > 0) {
+    run.hintT -= dt;
+    if (run.hintT <= 0) run.hint = "";
+  } else if (run.hintQ.length && !run.banner) {
+    run.hint = run.hintQ.shift();
+    run.hintT = 2.5;
+  }
+  if (run.seamFlash) { run.seamFlash.t -= dt; if (run.seamFlash.t <= 0) run.seamFlash = null; }
+  if (run.upgradeT > 0) {
+    run.upgradeT -= dt;
+    if (run.upgradeT <= 0) { run.upgradeT = 0; run.upgrade = ""; }
+  }
+
+  updateShip(dt);
+  if (state !== "PLAY") return;
+
+  /* fire */
+  if (run.fireT > 0) run.fireT -= dt;
+  if (s.alive && keys.Space && run.fireT <= 0) fire();
+
+  /* clock spawns + rescue queue */
+  if (run.spawnIx < CLOCK_SPAWNS.length && run.t >= CLOCK_SPAWNS[run.spawnIx]) {
+    run.spawnIx++; run.queue++;
+  }
+  while (run.queue > 0 && run.wasps.length < MAX_WASPS) { spawnWasp(); run.queue--; }
+
+  updateWasps(dt);
+  updateSeeds(dt);
+  updateShots(dt);
+  updateRiggers(dt);
+
+  /* particles */
+  for (i = run.parts.length - 1; i >= 0; i--) {
+    r = run.parts[i];
+    r.t -= dt;
+    if (r.t <= 0) { run.parts.splice(i, 1); continue; }
+    if (!r.ring) { r.x += r.vx * dt; r.y += r.vy * dt; }
+  }
+  for (i = run.pops.length - 1; i >= 0; i--) {
+    run.pops[i].t -= dt;
+    if (run.pops[i].t <= 0) run.pops.splice(i, 1);
+  }
+
+  /* first-run hint */
+  if (run.t < 3 && !run.seenBounce && !run.hint && !run.hintT && !run.hintUsed) {
+    run.hintUsed = true;
+    pushHint("BOUNCE OFF THE ROCK TO CHARGE THE BOLT.");
+  }
+
+  /* camera, 0.15 s lag */
+  var target = clamp(s.x - 240, 0, 480);
+  camX += (target - camX) * (1 - Math.exp(-dt / 0.15));
+}
+
+/* ================= render ================= */
+function drawStars() {
+  var i, sx;
+  for (i = 0; i < STARS.length; i++) {
+    sx = STARS[i].x - camX * 0.25;
+    while (sx < 0) sx += ARENA;
+    while (sx >= ARENA) sx -= ARENA;
+    if (sx < W) fill(sx, STARS[i].y, 1, 1, TEAL);
+  }
+}
+function drawTerrain() {
+  var i, j, k, r, x, y;
+  for (i = 0; i < TER.length; i++) {
+    r = TER[i];
+    fill(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, TEAL);
+    /* dithered interior, kept away from seams */
+    if (r.y1 - r.y0 >= 14 && r.x1 - r.x0 >= 24) {
+      for (y = r.y0 + 8; y < r.y1 - 7; y += 8) {
+        for (x = r.x0 + 10; x < r.x1 - 12; x += 8) fill(x, y, 4, 1, VOID);
+      }
+    }
+    /* orange spring seams on every reachable face */
+    if (r.s === "b" || r.s === "all") fill(r.x0, r.y1 - 1, r.x1 - r.x0, 1, ORANGE);
+    if (r.s === "t" || r.s === "all") fill(r.x0, r.y0, r.x1 - r.x0, 1, ORANGE);
+    if (r.s === "l" || r.s === "all") fill(r.x0, r.y0, 1, r.y1 - r.y0, ORANGE);
+    if (r.s === "r" || r.s === "all") fill(r.x1 - 1, r.y0, 1, r.y1 - r.y0, ORANGE);
+  }
+  /* seam flash on the last bounce: 8 px of seam goes CREAM for 0.08 s */
+  if (run.seamFlash) {
+    var f = run.seamFlash;
+    if (f.ny !== 0) fill(f.x - 4, Math.round(f.y), 8, 1, CREAM);
+    else fill(Math.round(f.x), f.y - 4, 1, 8, CREAM);
+  }
+}
+function drawRiggers() {
+  var i, r, t, lift;
+  for (i = 0; i < run.riggers.length; i++) {
+    r = run.riggers[i];
+    if (r.taken) continue;
+    t = Math.floor(animT * 4) % 2;
+    lift = t ? 1 : 0;
+    fill(r.x - 2, r.y + 2, 4, 4, GOLD);              /* head   */
+    fill(r.x - 3, r.y + 6, 6, 6, GOLD);              /* torso  */
+    fill(r.x - 3, r.y + 12, 2, 4, GOLD);             /* leg L  */
+    fill(r.x + 1, r.y + 12, 2, 4, GOLD);             /* leg R  */
+    fill(r.x - 5, r.y + 7 - lift, 2, 4, GOLD);       /* arm L  */
+    fill(r.x + 3, r.y + 7 + lift, 2, 4, GOLD);       /* arm R  */
+  }
+}
+function drawCore() {
+  var c = run.core, cx = T.CORE_X, cy = T.CORE_Y, i, a, t, col;
+  if (c.dead) {
+    boxOut(cx - 8, cy - 8, 16, 16, TEAL);
+    return;
+  }
+  col = c.unsealed ? MAGENTA : TEAL;
+  boxOut(cx - 12, cy - 12, 24, 24, col);
+  boxOut(cx - 11, cy - 11, 22, 22, col);
+  /* eye */
+  fill(cx - 5, cy - 5, 10, 10, MAGENTA);
+  fill(cx - 2, cy - 2, 4, 4, VOID);
+  if (c.flash > 0) { c.flash -= 1 / 60; fill(cx - 1, cy - 1, 2, 2, CREAM); }
+  if (c.unsealed) {
+    /* lime fringe, 2 Hz */
+    t = Math.floor(animT * 4) % 2;
+    if (t) boxOut(cx - 13, cy - 13, 26, 26, LIME);
+    /* 24-tick integrity ring on a 32x32 path */
+    for (i = 0; i < 24; i++) {
+      a = i * (Math.PI * 2 / 24);
+      var px = cx + Math.round(Math.cos(a) * 16) - 1;
+      var py = cy + Math.round(Math.sin(a) * 16) - 1;
+      if (i < c.hp) fill(px - 1, py - 1, 2, 2, LIME);
+      else fill(px, py, 1, 1, TEAL);
+    }
+  }
+}
+function drawSeeds() {
+  var i, sd, ringSz;
+  for (i = 0; i < run.seeds.length; i++) {
+    sd = run.seeds[i];
+    ringSz = Math.round(8 + 6 * (sd.t / T.SEED_LIFE));
+    if (ringSz < 8) ringSz = 8;
+    boxOut(Math.round(sd.x - ringSz / 2), Math.round(sd.y - ringSz / 2), ringSz, ringSz, ORANGE);
+    fill(sd.x - 2, sd.y - 2, 4, 4, ORANGE);
+    fill(sd.x - 2, sd.y - 2, 1, 1, VOID);
+    fill(sd.x + 1, sd.y - 2, 1, 1, VOID);
+    fill(sd.x - 2, sd.y + 1, 1, 1, VOID);
+    fill(sd.x + 1, sd.y + 1, 1, 1, VOID);
+    fill(sd.x, sd.y - 7, 1, 2, ORANGE);
+  }
+}
+function drawWasps() {
+  var i, w, cx, cy, dx, dy, px, py;
+  for (i = 0; i < run.wasps.length; i++) {
+    w = run.wasps[i];
+    cx = Math.round(w.x); cy = Math.round(w.y);
+    if (w.tele > 0) {
+      var sz = Math.round(4 + 6 * (1 - w.tele / T.WASP_TELE));
+      boxOut(cx - sz / 2, cy - sz / 2, sz, sz, MAGENTA);
+      continue;
+    }
+    dx = w.dx; dy = w.dy; px = -dy; py = dx;
+    fill(cx + dx * 2 - 3, cy + dy * 2 - 2, 6, 5, MAGENTA);
+    fill(cx + dx * 6 - 1, cy + dy * 6 - 1, 2, 2, MAGENTA);
+    fill(cx + px * 4 + dx * 1 - 1, cy + py * 4 + dy * 1 - 1, 2, 2, MAGENTA);
+    fill(cx - px * 4 + dx * 1 - 1, cy - py * 4 + dy * 1 - 1, 2, 2, MAGENTA);
+    fill(cx + dx * 3 - 1, cy + dy * 3 - 1, 1, 1, VOID);
+  }
+}
+function drawParts() {
+  var i, p, k;
+  for (i = 0; i < run.parts.length; i++) {
+    p = run.parts[i];
+    if (p.ring) {
+      k = p.r0 + (p.r1 - p.r0) * (1 - p.t / p.life);
+      boxOut(Math.round(p.x - k / 2), Math.round(p.y - k / 2), Math.max(2, Math.round(k)), Math.max(2, Math.round(k)), p.col);
+    } else {
+      fill(p.x, p.y, p.sz, p.sz, p.col);
+    }
+  }
+}
+function drawShip() {
+  var s = run.ship, f, x, y, armed;
+  if (!s.alive) return;
+  if (s.invulnT > 0 && Math.floor(s.invulnT / 0.13) % 2 === 0) return;
+  f = s.face; x = Math.round(s.x); y = Math.round(s.y);
+  armed = run.pips >= 3;
+
+  function part(lx0, lx1, ly0, ly1, col) {
+    var a = x + f * lx0, b = x + f * lx1, lo, hi;
+    if (a <= b) { lo = a; hi = b; } else { lo = b; hi = a; }
+    fill(lo, y + ly0, hi - lo + 1, ly1 - ly0 + 1, col);
+  }
+  part(-9, 8, -2, 2, CREAM);            /* fuselage      */
+  part(9, 11, -1, 1, CREAM);            /* nose          */
+  part(-4, 4, -6, -3, CREAM);           /* upper wing    */
+  part(-8, -4, -5, -4, CREAM);          /* upper swept   */
+  part(-4, 4, 3, 6, CREAM);             /* lower wing    */
+  part(-8, -4, 4, 5, CREAM);            /* lower swept   */
+  part(-11, -9, -3, 3, CRIMSON);        /* tail fin      */
+  part(1, 4, -1, 1, CRIMSON);           /* cockpit       */
+  if (armed) {
+    part(6, 10, -4, -2, LIME);
+    part(6, 10, 2, 4, LIME);
+    part(-8, 7, -3, -3, LIME);
+    part(-8, 7, 3, 3, LIME);
+  }
+  if (run.upgrade === "SPEED BOOST") {
+    fill(x - f * 3, y - 6, 1, 1, GOLD);
+    fill(x - f * 3, y + 6, 1, 1, GOLD);
+  }
+  if (run.upgrade === "SHIELD") {
+    var i, bx = x - 15, by = y - 15, k;
+    for (i = 0; i < 30; i += 8) {
+      fill(bx + i, by, 4, 1, LIME);
+      fill(bx + i, by + 29, 4, 1, LIME);
+      fill(bx, by + i, 1, 4, LIME);
+      fill(bx + 29, by + i, 1, 4, LIME);
+    }
+  }
+}
+function drawShots() {
+  var i, s, f;
+  for (i = 0; i < run.shots.length; i++) {
+    s = run.shots[i];
+    f = s.vx > 0 ? 1 : -1;
+    if (s.kind === 1) {
+      fill(s.x - 8, s.y - 2, 16, 4, LIME);
+      fill(s.x - 6, s.y - 1, 12, 2, CREAM);
+      fill(s.x - f * 10, s.y - 2, 1, 1, LIME);
+      fill(s.x - f * 10, s.y + 1, 1, 1, LIME);
+    } else {
+      if (f > 0) {
+        fill(s.x - 3, s.y - 1, 6, 2, CREAM);
+        fill(s.x + 3, s.y, 2, 1, CREAM);
+      } else {
+        fill(s.x - 3, s.y - 1, 6, 2, CREAM);
+        fill(s.x - 5, s.y, 2, 1, CREAM);
+      }
+    }
+  }
+}
+function drawPops() {
+  var i, p, yy;
+  for (i = 0; i < run.pops.length; i++) {
+    p = run.pops[i];
+    yy = p.y - (1 - p.t / p.life) * 8;
+    txtO(p.txt, p.x, yy, p.col, "center", 8);
+  }
+}
+
+/* ---------- HUD (y 0-10) ---------- */
+function drawHud() {
+  var i, x, t, blink, prog;
+  fill(0, 0, W, 10, VOID);
+  /* ships */
+  for (i = 0; i < T.LIVES; i++) {
+    x = 3 + i * 8;
+    if (i < run.lives) {
+      fill(x + 2, 2, 1, 1, CRIMSON);
+      fill(x + 1, 3, 3, 1, CRIMSON);
+      fill(x, 4, 5, 1, CRIMSON);
+      fill(x + 1, 5, 3, 1, CRIMSON);
+      fill(x + 2, 6, 1, 1, CRIMSON);
+    } else {
+      boxOut(x, 2, 5, 5, TEAL);
+    }
+  }
+  txt("SC " + pad6(run.score), 30, 5, CREAM, "left", 8);
+  txt("HI " + pad6(best), 78, 5, run.score > best ? GOLD : TEAL, "left", 8);
+
+  /* streak pips */
+  for (i = 0; i < 3; i++) {
+    x = 126 + i * 7;
+    if (i < run.pips) {
+      fill(x, 3, 1, 1, LIME); fill(x + 1, 3, 3, 1, LIME);
+      fill(x, 4, 1, 1, LIME); fill(x + 2, 4, 1, 1, LIME);
+      fill(x, 5, 1, 1, LIME); fill(x + 1, 6, 3, 1, LIME);
+      fill(x + 4, 3, 1, 1, LIME); fill(x + 4, 5, 1, 1, LIME);
+    } else {
+      boxOut(x, 3, 5, 5, TEAL);
+    }
+    if (run.pipFlash > 0 && i === run.pips - 1) boxOut(x - 1, 2, 7, 7, LIME);
+  }
+  blink = run.pips >= 3 && Math.floor(animT * 4) % 2 === 0;
+  txt("BOLT", 149, 5, run.pips >= 3 ? (blink ? LIME : TEAL) : TEAL, "left", 8);
+
+  /* upgrade tag + 10-cell bar */
+  if (run.upgrade) {
+    txt(run.upgrade, 186, 5, CREAM, "left", 8);
+    var cells = Math.ceil(run.upgradeT);
+    for (i = 0; i < 10; i++) {
+      x = 243 + i * 4;
+      if (i < cells) fill(x, 2, 3, 5, GOLD);
+      else boxOut(x, 2, 3, 5, TEAL);
+    }
+  }
+
+  /* riggers */
+  txt("RIG " + run.rescuers + "/6", 294, 5, run.rescuers >= 6 ? GOLD : CREAM, "left", 8);
+
+  /* SEAL clock */
+  t = run.clock;
+  blink = t < 10 && Math.floor(animT * 4) % 2 === 0;
+  txt("SEAL " + t.toFixed(1), 344, 5, blink ? CREAM : CRIMSON, "left", 8);
+  prog = Math.max(0, t / T.RUN_TIME);
+  boxOut(392, 2, 84, 5, TEAL);
+  fill(393, 3, Math.round(82 * prog), 3, blink ? CREAM : CRIMSON);
+}
+/* ---------- radar (y 10-20) ---------- */
+function drawRadar() {
+  var i, ry, r, w, sd, c, pulse;
+  fill(0, 10, W, 1, LIME);
+  fill(0, 11, W, 1, LIME);
+  fill(0, 19, W, 1, LIME);
+  fill(0, 12, W, 7, VOID);
+  /* camera window ticks on the radar frame */
+  fill(Math.round(camX * 0.5), 11, 1, 1, CREAM);
+  fill(Math.round(camX * 0.5), 19, 1, 1, CREAM);
+  fill(Math.round((camX + 480) * 0.5), 11, 1, 1, CREAM);
+  fill(Math.round((camX + 480) * 0.5), 19, 1, 1, CREAM);
+  /* core at rx 240 */
+  c = run.core;
+  if (!c.dead) {
+    pulse = c.unsealed && Math.floor(animT * 4) % 2 === 0;
+    boxOut(240, 13, 3, 3, pulse ? LIME : MAGENTA);
+  }
+  for (i = 0; i < run.riggers.length; i++) {
+    r = run.riggers[i];
+    if (r.taken) continue;
+    ry = clamp(12 + Math.round((r.y - 20) * 0.03), 12, 18);
+    fill(Math.round(r.x * 0.5), ry, 2, 2, GOLD);
+  }
+  for (i = 0; i < run.wasps.length; i++) {
+    w = run.wasps[i];
+    ry = clamp(12 + Math.round((w.y - 20) * 0.03), 12, 18);
+    fill(Math.round(w.x * 0.5), ry, 2, 2, MAGENTA);
+  }
+  for (i = 0; i < run.seeds.length; i++) {
+    sd = run.seeds[i];
+    ry = clamp(12 + Math.round((sd.y - 20) * 0.03), 12, 18);
+    fill(Math.round(sd.x * 0.5), ry, 1, 1, ORANGE);
+  }
+  ry = clamp(12 + Math.round((run.ship.y - 20) * 0.03), 12, 18);
+  if (run.ship.alive) fill(Math.round(run.ship.x * 0.5), ry, 2, 2, CREAM);
+}
+
+/* ---------- overlays ---------- */
+function drawBanner() {
+  if (run.bannerT > 0 && run.banner) big(run.banner, 240, 56, run.bannerCol, 16);
+}
+function drawHint() {
+  if (run.hintT > 0 && run.hint) txtO(run.hint, 240, 258, CREAM, "center", 8);
+}
+function drawTitle() {
+  ctx.globalAlpha = 0.70;
+  fill(0, 0, W, H, VOID);
+  ctx.globalAlpha = 1;
+  big("BOUNCEWING", 240, 40, CREAM, 24);
+  fill(120, 70, 240, 1, LIME);
+  txt("THE HOLLOW", 240, 78, LIME, "center", 8);
+  txtO("THE WALL WON'T HURT YOU. IT'LL ONLY THROW YOU.", 240, 92, CREAM, "center", 8);
+  txtO("BOUNCE x3 = RICOCHET BOLT", 240, 106, LIME, "center", 8);
+  txtO("LIFT 6 RIGGERS, THEN CRACK THE CORE. 90 SECONDS.", 240, 118, GOLD, "center", 8);
+  if (Math.floor(animT * 1) % 2 === 0) txtO("PRESS SPACE TO PLAY", 240, 134, CREAM, "center", 8);
+  txtO("BEST " + pad6(best), 240, 146, GOLD, "center", 8);
+
+  var rows = [
+    ["ARROWS/WASD", "FLY LEFT/RIGHT/UP/DOWN", "PAD: D-PAD/STICK = FLY"],
+    ["SPACE", "FIRE (HOLD OR TAP)", "A = FIRE"],
+    ["SPACE/ENTER", "START", "START/B = START"],
+    ["P", "PAUSE", "Y = PAUSE"],
+    ["R", "RESTART", "X = RESTART"]
+  ];
+  for (var i = 0; i < rows.length; i++) {
+    var y = 168 + i * 12;
+    txtO(rows[i][0], 44, y, LIME, "left", 8);
+    txtO(rows[i][1], 116, y, CREAM, "left", 8);
+    txtO(rows[i][2], 292, y, TEAL, "left", 8);
+  }
+  txt("3 LIVES. BOUNCES NEVER COST ONE.", 240, 246, TEAL, "center", 8);
+}
+function drawPause() {
+  ctx.globalAlpha = 0.60;
+  fill(0, 20, W, 250, VOID);
+  ctx.globalAlpha = 1;
+  big("PAUSED", 240, 110, CREAM, 24);
+  txtO("P: RESUME", 240, 134, CREAM, "center", 8);
+  txtO("R: RESTART", 240, 146, TEAL, "center", 8);
+}
+function drawResult() {
+  var i, win = state === "WIN", y;
+  ctx.globalAlpha = 0.60;
+  fill(0, 20, W, 250, VOID);
+  ctx.globalAlpha = 1;
+  if (win) {
+    big("HOLLOW CLEARED", 240, 52, LIME, 24);
+  } else {
+    big("GAME OVER", 240, 52, CRIMSON, 24);
+    txtO(run.why, 240, 74, CRIMSON, "center", 16);
+  }
+  var rows = [
+    ["RIGGERS", String(run.rescuers) + "/6", "+" + (run.rescuers * T.P_RESCUE)],
+    ["WASPS", String(run.kNormal), "+" + (run.kNormal * T.P_FIGHTER)],
+    ["BOLT KILLS", String(run.kBolt), "+" + (run.kBolt * T.P_BOLT)],
+    win ? ["CORE", "", "+" + T.P_CORE] : ["CORE", "NOT BROKEN", "+0"]
+  ];
+  for (i = 0; i < rows.length; i++) {
+    y = 100 + i * 14;
+    txtO(rows[i][0], 150, y, CREAM, "left", 8);
+    txtO(rows[i][1], 240, y, CREAM, "left", 8);
+    txtO(rows[i][2], 330, y, CREAM, "right", 8);
+  }
+  txtO("SCORE " + pad6(run.score), 240, 164, CREAM, "center", 16);
+  txtO("BEST " + pad6(best), 240, 182, GOLD, "center", 8);
+  if (run.newBest && Math.floor(animT * 4) % 2 === 0) txtO("NEW BEST", 240, 194, GOLD, "center", 8);
+  txtO("SPACE/ENTER: FLY AGAIN   R: RESTART", 240, 246, guard > 0 ? TEAL : CREAM, "center", 8);
+}
+
+function renderWorld() {
+  drawStars();
+  drawTerrain();
+  drawRiggers();
+  drawCore();
+  drawSeeds();
+  drawWasps();
+  drawParts();
+  drawShip();
+  drawShots();
+  drawPops();
+}
+function render() {
+  fill(0, 0, W, H, VOID);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 20, W, 250); ctx.clip();
+  ctx.translate(-Math.round(camX), 0);
+  renderWorld();
+  ctx.restore();
+  if (flashT > 0) {
+    ctx.globalAlpha = 0.35;
+    fill(0, 20, W, 250, CRIMSON);
+    ctx.globalAlpha = 1;
+  }
+  if (state === "TITLE") { drawTitle(); return; }
+  drawHud();
+  drawRadar();
+  drawBanner();
+  drawHint();
+  if (state === "PAUSED") drawPause();
+  else if (state === "WIN" || state === "OVER") drawResult();
+}
+
+/* ================= main loop ================= */
+function update(dt) {
+  animT += dt;
+  if (state === "PLAY") updatePlay(dt);
+  else if (state === "WIN" || state === "OVER") { if (guard > 0) guard -= dt; }
+  if (flashT > 0) flashT -= dt;
+}
+var last = 0, acc = 0;
+function frame(ts) {
+  if (!last) last = ts;
+  var dt = (ts - last) / 1000;
+  last = ts;
+  if (dt < 0) dt = 0;
+  if (dt > 0.1) dt = 0.1;
+  acc += dt;
+  var n = 0;
+  while (acc >= STEP && n < 8) { update(STEP); acc -= STEP; n++; }
+  if (acc > STEP) acc = 0;
+  render();
+  requestAnimationFrame(frame);
+}
+
+resetRun();
+requestAnimationFrame(frame);
+
+/* ---- read-only probe for QA / playtests ---- */
+window.__bw = function () {
+  return {
+    state: state, score: run.score, lives: run.lives, pips: run.pips,
+    clock: Math.round(run.clock * 10) / 10, rescuers: run.rescuers + "/6",
+    wasps: run.wasps.length, seeds: run.seeds.length, upgrade: run.upgrade || "-",
+    best: best, coreHp: run.core.hp, unsealed: run.core.unsealed,
+    x: Math.round(run.ship.x), y: Math.round(run.ship.y),
+    vx: Math.round(run.ship.vx), vy: Math.round(run.ship.vy)
+  };
+};
+</script>
+</body>
+</html>
