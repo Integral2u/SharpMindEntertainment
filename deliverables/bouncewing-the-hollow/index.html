@@ -20,6 +20,9 @@
    Built from unit-ideation/role-concept.md, role-world.md,
    unit-design/role-systems.md, role-ux.md, unit-art/role-art-2d.md.
    Self-contained: no libraries, no assets, no network. 8 inks only.
+   Post update 1: floor and ceiling bounces rebound vertically only (horizontal
+   speed and heading are kept); walls and vertical side faces still bounce the
+   ship back at full speed and reverse its horizontal direction.
    ====================================================================== */
 
 /* ---- 8 inks, one job each ---- */
@@ -262,11 +265,16 @@ function doBounce(nx, ny, contactX, contactY) {
   var s = run.ship, cap = speedCap();
   var dirS = Math.abs(s.vx) >= 20 ? (s.vx > 0 ? 1 : -1) : s.face;
   if (ny !== 0) {
+    /* Post update 1: floor / ceiling hits rebound vertically only. Horizontal
+       speed and heading are kept, so a floor or ceiling graze never reverses
+       the ship - only walls and vertical side faces do that. */
     s.vy = -s.vy * 0.6;
     if (s.vy * ny < T.BOUNCE_MINV) s.vy = ny * T.BOUNCE_MINV;
+  } else {
+    /* wall / vertical face: bounce back at full speed and reverse heading. */
+    s.vx = -dirS * cap;
+    s.face = -dirS;
   }
-  s.vx = -dirS * cap;
-  s.face = -dirS;
   run.seamFlash = { x: contactX, y: contactY, nx: nx, ny: ny, t: 0.08 };
   spark(contactX, contactY, -nx * 50, -ny * 50, 0.25, ORANGE, 2);
   spark(contactX, contactY, nx * 30 - 40, ny * 30 - 40, 0.25, ORANGE, 2);

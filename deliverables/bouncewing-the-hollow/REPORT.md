@@ -51,3 +51,11 @@ rigger unsealing the Core, Wasps/seed hits costing a life, result guard (0.35 s)
 
 **Publish** the verified build and README entry, then add the cabinet 07 card + counters and push the
 showcase.
+
+---
+
+## Post update 1 - floor and ceiling bounces keep horizontal direction
+
+- **Changed:** a ceiling or floor hit now rebounds **vertically only** (vy reflects at 0.6x with the 140 px/s minimum; the ship keeps its horizontal speed and heading). Walls, pillars and all vertical side faces still bounce the ship back at full horizontal speed (cap 260 / 330) and reverse its horizontal direction.
+- **Unchanged:** no terrain bounce costs a life; every terrain bounce still adds a Bounce Streak pip (max 3) and the 3-pip Ricochet Bolt works as before; all other rules, scores, clock and controls are untouched.
+- **Verified in a browser on the updated file:** flying right at 260 into the floor keeps vx = +260, face = +1 and rebounds vy to -140 (pip +1, lives 3); a ceiling hit keeps vx = +260 and rebounds vy to +140 (pip +1, lives 3); a vertical side face still reverses vx by sign at full cap; a harness win still clears the Hollow (t = 32.2 s, 5,800, 3 ships); console clean.
