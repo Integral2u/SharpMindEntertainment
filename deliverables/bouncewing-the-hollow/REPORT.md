@@ -70,3 +70,22 @@ showcase.
   - the vertical sides of pillars, shelves, floor rises and ceiling spurs -> the ship stops flush against the face and can slide along it; no bounce, no reversal, no pip, no life lost.
 - **Verified in a browser on the updated file:** flat floor hit keeps vx +260 (vy -> -140, pip +1); flat ceiling hit keeps vx +260 (vy -> +140, pip +1); flying left into the right side of rise 1 parks the ship at x = 182 with vx still -260, face -1, pips 0, then holding Up slides it over the rise; the pillar side holds the same way and sliding up clears it; the ceiling-spur side holds the same way; flying into the left end wall flips vx -260 -> +260 and adds a pip; a full harness run still clears the Hollow (t = 52.7 s, 5,600, 3 ships, console clean).
 - **Supersedes** the "walls, pillars and all vertical side faces still bounce" sentence in Post update 1.
+
+---
+
+## Post update 3 - walls bounce again (never sticky); floor/ceiling never reverse; axis-separated collision
+
+- **Why:** Post update 2 stopped the ship dead at interior vertical faces. That fixed the reversal at the sides of pillars, shelves, floor rises and ceiling spurs, but most wall hits then left the ship parked against the face - unusable.
+- **Rule now:**
+  - every **vertical face** (end walls, pillars, shelf edges, the sides of floor rises and ceiling spurs) bounces the ship back at full horizontal speed (cap 260, or 330 with Speed Boost), reverses its heading and adds +1 Streak pip - the ship always leaves the face, it can never stick;
+  - every **floor / ceiling surface** (flat beam and base, the tops of floor rises, the undersides and tops of spurs and shelves) rebounds vertically only (vy reflects, min 140 px/s away) and keeps horizontal speed and heading, +1 pip;
+  - terrain never costs a life.
+- **Collision resolution:** the ship is moved and resolved **one axis at a time** - X first (a hit there is a wall bounce), then Y (a hit there is a floor/ceiling bounce) - instead of guessing the face from box overlap. A corner or edge can no longer pick the wrong axis or leave the ship overlapping a block, so there is no overlap/stick case left.
+- **Verified in a browser on the updated file:**
+  - flat floor hit while thrusting right: vx stays +260, vy -> -140, pip +1; flat ceiling hit: vx stays +260, vy -> +140, pip +1;
+  - left into the side of rise 1: bounces at x = 180 with vx = +260, face +1, pip +1, then keeps flying right (no stop);
+  - left into a pillar side: bounces at x = 320 with vx = +260; left into a ceiling-spur side: bounces at x = 888 with vx = +260; left into the end wall: bounces at x = 11 with vx = +260;
+  - skimming the floor rightwards into rise 1's left side: bounces back at vx = -260, face -1, pip +1 (not stuck);
+  - descending onto the top-left corner of rise 1 at vx +150: vx stays positive (+173), only vy rebounds (-140), pip +1 - no horizontal reversal;
+  - holding Right+Down against rise 3's side: continuous bounce cycle, never parked; a full harness run still clears the Hollow (t = 45.8 s, 5,400, 3 ships, console clean).
+- **Supersedes** the "stops flush and slides" rule in Post update 2 and the "only end walls reverse" scope of Post update 2.
