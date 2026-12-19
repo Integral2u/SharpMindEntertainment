@@ -59,3 +59,14 @@ showcase.
 - **Changed:** a ceiling or floor hit now rebounds **vertically only** (vy reflects at 0.6x with the 140 px/s minimum; the ship keeps its horizontal speed and heading). Walls, pillars and all vertical side faces still bounce the ship back at full horizontal speed (cap 260 / 330) and reverse its horizontal direction.
 - **Unchanged:** no terrain bounce costs a life; every terrain bounce still adds a Bounce Streak pip (max 3) and the 3-pip Ricochet Bolt works as before; all other rules, scores, clock and controls are untouched.
 - **Verified in a browser on the updated file:** flying right at 260 into the floor keeps vx = +260, face = +1 and rebounds vy to -140 (pip +1, lives 3); a ceiling hit keeps vx = +260 and rebounds vy to +140 (pip +1, lives 3); a vertical side face still reverses vx by sign at full cap; a harness win still clears the Hollow (t = 32.2 s, 5,800, 3 ships); console clean.
+
+---
+
+## Post update 2 - no terrain touch reverses the ship except the two end walls
+
+- **Why:** the Post update 1 change only covered the flat floor/ceiling faces. Touching the **sides and corners of the raised floor rises, the hanging ceiling spurs, the pillars and the shelves** still registered as a vertical face and threw the ship back the other way - from play it read as "hitting the floor/ceiling still reverses me".
+- **Rule now:** only the arena's **left and right end walls** bounce the ship back at full horizontal speed (cap 260 / 330) and reverse its direction (still +1 Streak pip). Every other terrain touch keeps horizontal speed and heading:
+  - floor, ceiling, the tops of floor rises and the undersides of spurs -> vertical rebound only (vy reflects, horizontal speed and heading kept, +1 pip);
+  - the vertical sides of pillars, shelves, floor rises and ceiling spurs -> the ship stops flush against the face and can slide along it; no bounce, no reversal, no pip, no life lost.
+- **Verified in a browser on the updated file:** flat floor hit keeps vx +260 (vy -> -140, pip +1); flat ceiling hit keeps vx +260 (vy -> +140, pip +1); flying left into the right side of rise 1 parks the ship at x = 182 with vx still -260, face -1, pips 0, then holding Up slides it over the rise; the pillar side holds the same way and sliding up clears it; the ceiling-spur side holds the same way; flying into the left end wall flips vx -260 -> +260 and adds a pip; a full harness run still clears the Hollow (t = 52.7 s, 5,600, 3 ships, console clean).
+- **Supersedes** the "walls, pillars and all vertical side faces still bounce" sentence in Post update 1.

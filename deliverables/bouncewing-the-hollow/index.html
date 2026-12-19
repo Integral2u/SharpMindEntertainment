@@ -20,9 +20,10 @@
    Built from unit-ideation/role-concept.md, role-world.md,
    unit-design/role-systems.md, role-ux.md, unit-art/role-art-2d.md.
    Self-contained: no libraries, no assets, no network. 8 inks only.
-   Post update 1: floor and ceiling bounces rebound vertically only (horizontal
-   speed and heading are kept); walls and vertical side faces still bounce the
-   ship back at full speed and reverse its horizontal direction.
+   Post updates 1-2: floor and ceiling bounces rebound vertically only (horizontal
+   speed and heading are kept). Only the arena's left/right end walls reverse the
+   horizontal direction at full speed; pillars, shelf edges and the sides of floor
+   rises / ceiling spurs stop the ship at the face without reversing it.
    ====================================================================== */
 
 /* ---- 8 inks, one job each ---- */
@@ -53,8 +54,8 @@ var CLOCK_SPAWNS = [3, 10, 17, 24, 31, 38, 45, 52, 59, 66, 73, 80];
 var TER = [
   { x0: 0,   x1: 960, y0: 20,  y1: 27,  s: "b" },   /* ceiling beam      */
   { x0: 0,   x1: 960, y0: 248, y1: 270, s: "t" },   /* floor base        */
-  { x0: 0,   x1: 7,   y0: 27,  y1: 248, s: "r" },   /* end wall L        */
-  { x0: 954, x1: 960, y0: 27,  y1: 248, s: "l" },   /* end wall R        */
+  { x0: 0,   x1: 7,   y0: 27,  y1: 248, s: "r", end: 1 },   /* end wall L (only walls reverse the ship) */
+  { x0: 954, x1: 960, y0: 27,  y1: 248, s: "l", end: 1 },   /* end wall R (only walls reverse the ship) */
   { x0: 96,  x1: 176, y0: 228, y1: 248, s: "all" }, /* floor rise 1      */
   { x0: 366, x1: 434, y0: 228, y1: 248, s: "all" }, /* floor rise 2      */
   { x0: 680, x1: 724, y0: 232, y1: 248, s: "all" }, /* floor rise 3      */
@@ -227,7 +228,7 @@ function hitTerrain(x, y, hw, hh) {
     else if (ny === 1) { sx = clamp(x, r.x0 + 1, r.x1 - 1); sy = r.y1 - 1; }
     else if (nx === -1) { sx = r.x0; sy = clamp(y, r.y0 + 1, r.y1 - 1); }
     else { sx = r.x1 - 1; sy = clamp(y, r.y0 + 1, r.y1 - 1); }
-    return { nx: nx, ny: ny, d: d, sx: sx, sy: sy };
+    return { nx: nx, ny: ny, d: d, sx: sx, sy: sy, end: r.end ? 1 : 0 };
   }
   return null;
 }
@@ -261,19 +262,25 @@ function pushHint(txtS) { if (run.hintQ.length < 2) run.hintQ.push(txtS); }
 /* ================= the ship ================= */
 function speedCap() { return run.upgrade === "SPEED BOOST" ? T.CAP_BOOST : T.CAP; }
 
-function doBounce(nx, ny, contactX, contactY) {
+function doBounce(nx, ny, contactX, contactY, wall) {
   var s = run.ship, cap = speedCap();
   var dirS = Math.abs(s.vx) >= 20 ? (s.vx > 0 ? 1 : -1) : s.face;
-  if (ny !== 0) {
-    /* Post update 1: floor / ceiling hits rebound vertically only. Horizontal
-       speed and heading are kept, so a floor or ceiling graze never reverses
-       the ship - only walls and vertical side faces do that. */
-    s.vy = -s.vy * 0.6;
-    if (s.vy * ny < T.BOUNCE_MINV) s.vy = ny * T.BOUNCE_MINV;
-  } else {
-    /* wall / vertical face: bounce back at full speed and reverse heading. */
+  if (wall) {
+    /* Only the arena's two end walls throw the ship back: reverse horizontal
+       direction at full speed (Post update 2). */
     s.vx = -dirS * cap;
     s.face = -dirS;
+    if (ny !== 0) {
+      s.vy = -s.vy * 0.6;
+      if (s.vy * ny < T.BOUNCE_MINV) s.vy = ny * T.BOUNCE_MINV;
+    }
+  } else {
+    /* Floor / ceiling surfaces (incl. rise tops and spur undersides): vertical
+       rebound only - horizontal speed and heading are kept (Post update 1). */
+    if (ny !== 0) {
+      s.vy = -s.vy * 0.6;
+      if (s.vy * ny < T.BOUNCE_MINV) s.vy = ny * T.BOUNCE_MINV;
+    }
   }
   run.seamFlash = { x: contactX, y: contactY, nx: nx, ny: ny, t: 0.08 };
   spark(contactX, contactY, -nx * 50, -ny * 50, 0.25, ORANGE, 2);
@@ -344,8 +351,20 @@ function updateShip(dt) {
   if (h) {
     s.x += h.nx * (h.d + 2);
     s.y += h.ny * (h.d + 2);
-    if (s.bounceCd <= 0) doBounce(h.nx, h.ny, h.sx, h.sy);
-    else if (Math.abs(s.vx) > 20) { s.vx = Math.sign(s.vx) * speedCap(); }
+    if (h.end || h.ny !== 0) {
+      /* end walls and floor/ceiling surfaces bounce (doBounce decides which) */
+      if (s.bounceCd <= 0) doBounce(h.nx, h.ny, h.sx, h.sy, h.end);
+    } else {
+      /* Post update 2: an interior vertical face (pillar, shelf edge, rise or
+         spur side, bump corner) never reverses the ship. It stops flush at
+         the face and can slide along it until the pilot steers clear. */
+      if (s.bounceCd <= 0) {
+        s.bounceCd = T.BOUNCE_CD;
+        run.seamFlash = { x: h.sx, y: h.sy, nx: h.nx, ny: h.ny, t: 0.08 };
+        spark(h.sx, h.sy, -h.nx * 40, 0, 0.2, ORANGE, 2);
+        spark(h.sx, h.sy, -h.nx * 20, 30, 0.2, ORANGE, 2);
+      }
+    }
   }
   s.x = clamp(s.x, 8, ARENA - 8);
   s.y = clamp(s.y, 28, 246);
