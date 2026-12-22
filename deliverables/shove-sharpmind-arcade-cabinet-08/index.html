@@ -67,7 +67,7 @@ var TUNE = {
   BOSS_STAGGER_MS: 1000,
   BOSS_X_ANCHOR: [780, 780, 800],
   BOSS_X_MAX: 860,
-  BOSS_X_MIN: 101,          /* impl addition: keeps the boss's left edge at 73, player clamp 60 */
+  BOSS_X_MIN: [780, 780, 800], /* hold the boss at the right anchor: the belt stays open for pushing grunts */
   BOSS_ENTER_SPEED: 180,    /* impl addition: how fast he slides in from the right edge */
   WAVE_COUNTS: [[3, 4], [4, 5], [5, 6]],
   WAVE_SPAWN_MS: 900,
@@ -372,7 +372,7 @@ function launch(g) {
   var r = run, p = r.p, i;
   for (i = 0; i < r.grunts.length; i++) if (r.grunts[i] === g) { r.grunts.splice(i, 1); break; }
   r.throws.push({
-    x: g.x, y: TUNE.LANE_Y[g.lane], dir: p.face, t: 0, bowled: 0,
+    x: g.x, y: TUNE.LANE_Y[g.lane], lane: g.lane, dir: p.face, t: 0, bowled: 0,
     bossDone: false, trailT: 0, sx: g.x, sy: TUNE.LANE_Y[g.lane] - 22
   });
   addScore(TUNE.CHAIN_POINTS[0], g.x, TUNE.LANE_Y[g.lane] - 56, 22);   /* 100 on launch */
@@ -472,7 +472,7 @@ function updateBoss(dt) {
     b.t -= dt;
     if (b.t <= 0) { b.st = "walk"; b.cool = T.BOSS_COOLDOWN_MS[lv] / 1000; }
   }
-  if (b.hp > 0) b.x = clamp(b.x, T.BOSS_X_MIN, T.BOSS_X_MAX);
+  if (b.hp > 0) b.x = clamp(b.x, T.BOSS_X_MIN[lv], T.BOSS_X_MAX);
 }
 
 /* ---------------- grunts : telegraphed swing, same lane only -------- */
@@ -533,9 +533,10 @@ function updateThrows(dt) {
       addDot(th.x, th.y - 22, 0, 0, 0.18, 5, 2, MAG, 0.6, 0.2);
     }
 
-    /* pierces every live grunt, either lane, each grunt bowled once */
+    /* pierces only live grunts in the same lane, each grunt bowled once */
     for (j = r.grunts.length - 1; j >= 0; j--) {
       g = r.grunts[j];
+      if (g.lane !== th.lane) continue;
       if (Math.abs(g.x - th.x) > 26) continue;
       r.grunts.splice(j, 1);
       th.bowled++;
@@ -557,7 +558,7 @@ function updateThrows(dt) {
         b.flash = 0.12;
         b.enter = false;
         b.pbFrom = b.x;
-        b.pbTo = clamp(b.x + th.dir * T.BOSS_PUSH, T.BOSS_X_MIN, T.BOSS_X_MAX);
+        b.pbTo = clamp(b.x + th.dir * T.BOSS_PUSH, T.BOSS_X_MIN[r.level], T.BOSS_X_MAX);
         b.pbT = 0.24;
         b.stagT = T.BOSS_STAGGER_MS / 1000;
         b.st = "walk"; b.cool = 0; b.t = 0;

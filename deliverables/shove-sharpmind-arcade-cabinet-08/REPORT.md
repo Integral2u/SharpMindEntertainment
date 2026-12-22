@@ -38,3 +38,11 @@ Gamepad baseline: A shove, B enter, Y pause, X replay.
 - Post update renamed the game from its original working title **SHOVE** to **KNUCKLE HEAT**
   and named the hero **Jansen** and the rescued character **Renee**. The localStorage key
   `shove.best` was intentionally left unchanged so existing best scores survive the rename.
+
+## Gameplay fixes
+
+- Chained shoves now bowl grunts **only in the same lane as the launched grunt**; grunts in the
+  other lane are no longer knocked down regardless of height.
+- The boss stays at his right-side anchor (x >= 780 on L1/L2, x >= 800 on L3) instead of chasing
+  all the way to the left edge. Grunts reach Jansen beside the boss and can be shoved into him,
+  so the yellow first boss (BRASSNECK) is no longer an unpushable wall.
