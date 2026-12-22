@@ -233,7 +233,7 @@ function startBoss() {
   var r = run, lv = r.level, T = TUNE;
   r.phase = "boss";
   r.boss = { x: 990, hp: T.BOSS_HP[lv], st: "walk", t: 0, cool: 0, flash: 0, stagT: 0,
-             pbFrom: 0, pbTo: 0, pbT: 0, face: -1, teleMax: 1, enter: true };
+             pbFrom: 0, pbTo: 0, pbT: 0, face: -1, teleMax: 1, enter: true, lane: 1 };
   r.bossBudget = T.WAVE_BUDGET[lv];
   r.bossSpawnT = 1.6;
   pushHint(BOSS_HINT[lv], 1.8);
@@ -436,6 +436,8 @@ function hurt(n) {
 function solidBoss() {
   var r = run, b = r.boss, p = r.p;
   if (!b || b.hp <= 0) return;
+  var bossLane = (b.lane === undefined) ? 1 : b.lane;
+  if (p.lane !== bossLane) return;                     /* top lane passes behind him */
   /* Compact contact box, no push-back: Jansen can pass through the boss,
      paying one 2-pip contact hit if he is not already invulnerable. */
   if (p.x + 12 > b.x - 20 && p.x - 12 < b.x + 20)
@@ -460,9 +462,11 @@ function updateBoss(dt) {
   if (b.cool > 0) b.cool -= dt;
   b.face = (p.x >= b.x) ? 1 : -1;
 
+  var bossLane = (b.lane === undefined) ? 1 : b.lane;
+  var sameLane = p.lane === bossLane;
   var gap = Math.max(0, Math.abs(p.x - b.x) - 28 - 13);
   if (b.st === "walk") {
-    if (b.stagT <= 0 && b.cool <= 0 && gap <= T.BOSS_REACH) {
+    if (b.stagT <= 0 && b.cool <= 0 && sameLane && gap <= T.BOSS_REACH) {
       b.st = "tele";
       b.t = T.BOSS_TELEGRAPH_MS[lv] / 1000;
       b.teleMax = b.t;
@@ -472,7 +476,7 @@ function updateBoss(dt) {
   } else if (b.st === "tele") {
     b.t -= dt;
     if (b.t <= 0) {
-      if (gap <= T.BOSS_REACH + 14) hurt(T.BOSS_HIT_PIPS);
+      if (sameLane && gap <= T.BOSS_REACH + 14) hurt(T.BOSS_HIT_PIPS);
       b.st = "swing"; b.t = 0.12;
     }
   } else if (b.st === "swing") {

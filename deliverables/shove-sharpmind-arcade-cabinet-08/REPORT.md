@@ -48,6 +48,9 @@ Gamepad baseline: A shove, B enter, Y pause, X replay.
 - Boss collision is now a compact contact box with **no push-back** — Jansen can pass through
   BRASSNECK (taking at most one 2-pip contact hit thanks to the 0.6 s grace) instead of being
   walled off by an invisible box.
+- The boss is a bottom-lane (front lane) fighter: on the top/back lane Jansen can walk **behind
+  him without contact or attack damage**. Boss contact and swing hits only resolve on the
+  bottom lane, while launched grunts still damage the boss from either lane.
 - Boss-phase grunts now spawn **in front of the boss** (about 90–120 px to his left), so every
   boss always has grunts available to shove into him without needing to get behind him first.
 - The skyline is now **blue buildings** (`CITYBLUE #2A5F8F`, dark blue kerb `CITYDARK #173B59`)
