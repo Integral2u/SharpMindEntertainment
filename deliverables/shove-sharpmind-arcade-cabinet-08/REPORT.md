@@ -55,6 +55,11 @@ Gamepad baseline: A shove, B enter, Y pause, X replay.
   advances right through the waves (camera follows him up to a two-screen belt). When the boss
   arrives the camera locks for the boss arena, the street stops scrolling, and boss-phase grunts
   walk on screen from the right edge instead of popping in front of the boss.
+- **Layered draw order:** grunts are drawn before bosses, so grunts are always behind the boss
+  silhouette rather than covering him.
+- **Active bosses:** bosses now switch between the low and high lanes every 3–5.5 seconds, throw
+  a projectile every 4–7 seconds (dodge by changing lane), and have a wider horizontal chase
+  range (`BOSS_X_MIN` 600/600/620, max 860) with a little more speed.
 - The skyline is now **blue buildings** (`CITYBLUE #2A5F8F`, dark blue kerb `CITYDARK #173B59`)
   with lit windows and rooftop antennae, replacing the old dark maroon blocks that blended into
   Jansen's cap.

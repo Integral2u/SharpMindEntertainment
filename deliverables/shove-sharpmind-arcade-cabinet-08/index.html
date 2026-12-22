@@ -61,7 +61,7 @@ var TUNE = {
   BOSS_HP: [6, 8, 12],
   BOSS_DMG_PER_GRUNT: 2,
   BOSS_ARMOURED: [false, true, true],
-  BOSS_SPEED: [40, 55, 70],
+  BOSS_SPEED: [55, 70, 85],
   BOSS_TELEGRAPH_MS: [500, 450, 400],
   BOSS_REACH: 70,
   BOSS_COOLDOWN_MS: [1400, 1200, 1000],
@@ -69,7 +69,13 @@ var TUNE = {
   BOSS_STAGGER_MS: 1000,
   BOSS_X_ANCHOR: [780, 780, 800],
   BOSS_X_MAX: 860,
-  BOSS_X_MIN: [780, 780, 800], /* hold the boss at the right anchor: the belt stays open for pushing grunts */
+  BOSS_X_MIN: [600, 600, 620], /* wider chase lane while passable so bosses feel active */
+  BOSS_LANE_MIN_MS: 3000,
+  BOSS_LANE_MAX_MS: 5500,
+  BOSS_THROW_MIN_MS: 4000,
+  BOSS_THROW_MAX_MS: 7000,
+  BOSS_SHOT_SPEED: 280,
+  BOSS_SHOT_PIPS: 2,
   BOSS_ENTER_SPEED: 180,    /* impl addition: how fast he slides in from the right edge */
   WAVE_COUNTS: [[3, 4], [4, 5], [5, 6]],
   WAVE_SPAWN_MS: 900,
@@ -198,7 +204,7 @@ function newPlayer() {
 function startRun() {
   run = {
     score: 0, level: 0, pips: TUNE.HEALTH_PIPS, newBest: false, p: newPlayer(),
-    grunts: [], throws: [], boss: null,
+    grunts: [], throws: [], shots: [], boss: null,
     phase: "wave", waveIx: 0, waveLeft: 0, spawnT: 0, spawnX: 0, camX: 0,
     flank: 0, flankT: 0,
     bossBudget: 0, bossSpawnT: 0,
@@ -212,7 +218,7 @@ function startRun() {
 function startLevel(i, fromClear) {
   var r = run;
   r.level = i; r.fromClear = fromClear;
-  r.grunts.length = 0; r.throws.length = 0; r.boss = null;
+  r.grunts.length = 0; r.throws.length = 0; r.shots.length = 0; r.boss = null;
   r.dots.length = 0; r.falls.length = 0; r.spanks.length = 0; r.pops.length = 0; r.tally = null;
   r.pips = TUNE.HEALTH_PIPS;
   r.p = newPlayer();
@@ -237,7 +243,8 @@ function startBoss() {
   r.phase = "boss";
   r.p.x = clamp(r.p.x, r.camX + T.PLAYER_X_MIN, r.camX + T.BOSS_X_ANCHOR[lv] - 150);
   r.boss = { x: r.camX + 990, hp: T.BOSS_HP[lv], st: "walk", t: 0, cool: 0, flash: 0, stagT: 0,
-             pbFrom: 0, pbTo: 0, pbT: 0, face: -1, teleMax: 1, enter: true, lane: 1 };
+             pbFrom: 0, pbTo: 0, pbT: 0, face: -1, teleMax: 1, enter: true, lane: 1,
+             laneT: 3 + Math.random() * 2.5, throwT: 4 + Math.random() * 3 };
   r.bossBudget = T.WAVE_BUDGET[lv];
   r.bossSpawnT = 1.6;
   pushHint(BOSS_HINT[lv], 1.8);
@@ -472,6 +479,28 @@ function updateBoss(dt) {
   }
   if (b.stagT > 0) b.stagT -= dt;
   if (b.cool > 0) b.cool -= dt;
+
+  if (b.laneT === undefined) b.laneT = 3 + Math.random() * 2.5;
+  b.laneT -= dt;
+  if (b.laneT <= 0 && b.st === "walk" && b.stagT <= 0) {
+    var curLane = (b.lane === undefined) ? 1 : b.lane;
+    b.lane = curLane === 1 ? 0 : 1;
+    b.laneT = T.BOSS_LANE_MIN_MS / 1000
+      + Math.random() * (T.BOSS_LANE_MAX_MS - T.BOSS_LANE_MIN_MS) / 1000;
+    b.cool = Math.min(b.cool, 0.25);
+  }
+  if (b.throwT === undefined) b.throwT = 4 + Math.random() * 3;
+  b.throwT -= dt;
+  if (b.throwT <= 0 && b.st === "walk" && b.stagT <= 0) {
+    b.throwT = T.BOSS_THROW_MIN_MS / 1000
+      + Math.random() * (T.BOSS_THROW_MAX_MS - T.BOSS_THROW_MIN_MS) / 1000;
+    var throwLane = (b.lane === undefined) ? 1 : b.lane;
+    var shotDir = (p.x < b.x) ? -1 : 1;
+    r.shots.push({
+      x: b.x + shotDir * 34, y: TUNE.LANE_Y[throwLane], lane: throwLane, dir: shotDir, t: 0
+    });
+  }
+
   b.face = (p.x >= b.x) ? 1 : -1;
 
   var bossLane = (b.lane === undefined) ? 1 : b.lane;
@@ -594,9 +623,26 @@ function updateThrows(dt) {
   }
 }
 
+/* ---------------- boss projectiles : thrown every 4-7 s ---------------- */
+function updateShots(dt) {
+  var r = run, T = TUNE, p = r.p, i, s;
+  for (i = r.shots.length - 1; i >= 0; i--) {
+    s = r.shots[i];
+    s.t += dt;
+    s.x += s.dir * T.BOSS_SHOT_SPEED * dt;
+    if (s.t > 4 || s.x < r.camX - 30 || s.x > r.camX + W + 30) {
+      r.shots.splice(i, 1);
+      continue;
+    }
+    if (s.lane === p.lane && Math.abs(s.x - p.x) < 12 + 7) {
+      r.shots.splice(i, 1);
+      hurt(T.BOSS_SHOT_PIPS);
+    }
+  }
+}
+
 /* ---------------- spawns --------------------------------------------- */
-function spawnGrunt(x, lane, flank) {
-  run.grunts.push({ x: x, lane: lane, st: "walk", t: 0, face: -1, flank: flank, teleMax: 1 });
+function spawnGrunt(x, lane, flank) {  run.grunts.push({ x: x, lane: lane, st: "walk", t: 0, face: -1, flank: flank, teleMax: 1 });
 }
 function updateSpawns(dt) {
   var r = run, T = TUNE, lv = r.level, gap;
@@ -656,6 +702,8 @@ function updatePlay(dt) {
   updateGrunts(dt);
   if (state !== "PLAY") { updateFx(dt); return; }
   updateThrows(dt);
+  if (state !== "PLAY") { updateFx(dt); return; }
+  updateShots(dt);
   if (state !== "PLAY") { updateFx(dt); return; }
   updateSpawns(dt);
   updateHints(dt);
@@ -873,7 +921,8 @@ function drawThrow(th) {
   ctx.restore();
 }
 function drawBoss(b) {
-  var lv = run.level, top = 372, h = 96, lean = 0;
+  var lv = run.level, lane = (b.lane === undefined) ? 1 : b.lane;
+  var top = TUNE.LANE_Y[lane] - 98, h = 96, lean = 0;
   if (b.st === "tele") lean = -b.face * 10 * clamp(1 - b.t / b.teleMax, 0, 1);
   else if (b.stagT > 0) lean = -b.face * 4;
   var bx = b.x + lean;
@@ -887,15 +936,27 @@ function drawBoss(b) {
     ctx.beginPath();
     ctx.moveTo(bx + 10, top); ctx.lineTo(bx + 26, top); ctx.lineTo(bx + 26, top - 14);
     ctx.closePath(); ctx.fillStyle = AMBER; ctx.fill();
-  } else if (lv === 2) fillC(bx, 420, 7, STEEL);               /* THE KEEPER's key ring */
+  } else if (lv === 2) fillC(bx, top + 48, 7, STEEL);          /* THE KEEPER's key ring */
   if (b.flash > 0) fill(bx - 28, top, 56, h, STEEL);
   ctx.restore();
   if (b.st === "tele") {                                       /* 70 px reach bar telegraph */
     var len = TUNE.BOSS_REACH * clamp(1 - b.t / b.teleMax, 0, 1);
-    var ty = TUNE.LANE_Y[run.p.lane] - 2;
+    var ty = TUNE.LANE_Y[lane] - 2;
     fill(b.face > 0 ? bx + 28 : bx - 28 - len, ty, len, 2, STEEL);
   } else if (b.st === "swing") {
-    fill(b.face > 0 ? bx + 20 : bx - 40, 410, 20, 6, STEEL);
+    fill(b.face > 0 ? bx + 20 : bx - 40, TUNE.LANE_Y[lane] - 60, 20, 6, STEEL);
+  }
+}
+function drawShots() {
+  var r = run, i, s;
+  for (i = 0; i < r.shots.length; i++) {
+    s = r.shots[i];
+    ctx.save();
+    ctx.translate(s.x, s.y - 24);
+    ctx.rotate(s.t * 9 * s.dir);
+    fillRR(-7, -5, 14, 10, 2, AMBER);
+    fill(-3, -2, 6, 4, BRICK);
+    ctx.restore();
   }
 }
 function drawFalls() {
@@ -951,8 +1012,10 @@ function drawPipRow(b) {
   if (!b || b.hp <= 0) return;
   var n = Math.ceil(b.hp / TUNE.BOSS_DMG_PER_GRUNT);
   var wTot = (n - 1) * 16 + 12;
+  var lane = (b.lane === undefined) ? 1 : b.lane;
+  var py = TUNE.LANE_Y[lane] - 98 - 32;
   var x0 = clamp(b.x - wTot / 2, run.camX + 8, run.camX + W - wTot - 8);
-  for (var i = 0; i < n; i++) fill(x0 + i * 16, 340, 12, 12, AMBER);
+  for (var i = 0; i < n; i++) fill(x0 + i * 16, py, 12, 12, AMBER);
 }
 function drawHud() {
   var r = run, i;
@@ -977,10 +1040,11 @@ function drawPlayfield(hud) {
   drawBelt(r.level);
   ctx.save();
   ctx.translate(-r.camX, 0);
-  if (r.boss) drawBoss(r.boss);
   for (i = 0; i < r.grunts.length; i++) drawGrunt(r.grunts[i]);
+  if (r.boss) drawBoss(r.boss);
   drawHero(r.p);
   for (i = 0; i < r.throws.length; i++) drawThrow(r.throws[i]);
+  drawShots();
   drawFalls();
   drawDots();
   drawSpanks();
