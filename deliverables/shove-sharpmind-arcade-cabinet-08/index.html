@@ -1,0 +1,1036 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SHOVE - SharpMind Arcade cabinet 08</title>
+<style>
+  html,body{margin:0;height:100%;background:#0D121C;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{display:block;background:#0D121C;outline:none;image-rendering:pixelated;image-rendering:crisp-edges}
+</style>
+</head>
+<body>
+<canvas id="c" width="960" height="540" tabindex="0"></canvas>
+<script>
+"use strict";
+/* ======================================================================
+   SHOVE  -  cabinet 08  -  SharpMind Entertainment  -  minigame prototype
+   ----------------------------------------------------------------------
+   THE LOOP : walk the belt, SPACE shoves a thug BACKWARDS; he bowls down
+   every grunt behind him (one piercing collision rule = the chain, and
+   the combo). Bosses cannot be shoved: shove a grunt INTO them.
+   Three blocks (RIVETS STREET / MARKET BACKLOT / THE LOCK), one gate,
+   Renee behind it. Level-3 boss down -> gate falls -> RENEE IS SAFE.
+   Health 10 pips at 0 -> GAME OVER. Score, best in localStorage.
+   ----------------------------------------------------------------------
+   Controls (SharpMind baseline, printed on the title screen):
+     ARROWS / WASD  move and change lane       SPACE  shove (and start)
+     ENTER  start / restart (never an attack)  P  pause      R  replay
+   Built from: unit-ideation/role-concept.md + role-world.md,
+   unit-design/role-systems.md + role-ux.md, unit-art/role-art-2d.md.
+   Self-contained: one canvas, no libraries, no assets, no network.
+   Palette: six colours only (green is Renee and the gate's inner bar).
+   ====================================================================== */
+
+/* ---------------- TUNE : the one source of truth (systems 12) -------- */
+var TUNE = {
+  LANE_Y: [410, 470],
+  PLAYER_SPEED: 150,
+  PLAYER_X_MIN: 60,
+  PLAYER_X_MAX: 900,
+  LANE_SNAP_MS: 100,
+  SHOVE_WINDUP_MS: 120,
+  SHOVE_LOCKOUT_MS: 380,
+  SHOVE_REACH: 44,
+  LAUNCH_SPEED: 420,
+  LAUNCH_LIFE_MS: 1600,
+  HIT_INVULN_MS: 600,
+  HEALTH_PIPS: 10,
+  GRUNT_HIT_PIPS: 2,
+  BOSS_HIT_PIPS: 3,
+  BOSS_CONTACT_PIPS: 2,
+  GRUNT_WALK: [45, 55, 65],
+  GRUNT_TELEGRAPH_MS: [400, 350, 300],
+  GRUNT_ATTACK_PIPS: 2,
+  GRUNT_RANGE: 34,
+  GRUNT_COOLDOWN_MS: 1000,
+  BOSS_HP: [6, 8, 12],
+  BOSS_DMG_PER_GRUNT: 2,
+  BOSS_ARMOURED: [false, true, true],
+  BOSS_SPEED: [40, 55, 70],
+  BOSS_TELEGRAPH_MS: [500, 450, 400],
+  BOSS_REACH: 70,
+  BOSS_COOLDOWN_MS: [1400, 1200, 1000],
+  BOSS_PUSH: 60,
+  BOSS_STAGGER_MS: 1000,
+  BOSS_X_ANCHOR: [780, 780, 800],
+  BOSS_X_MAX: 860,
+  BOSS_X_MIN: 101,          /* impl addition: keeps the boss's left edge at 73, player clamp 60 */
+  BOSS_ENTER_SPEED: 180,    /* impl addition: how fast he slides in from the right edge */
+  WAVE_COUNTS: [[3, 4], [4, 5], [5, 6]],
+  WAVE_SPAWN_MS: 900,
+  WAVE_SPACING: [70, 110],
+  WAVE_SPAWN_INTERVAL_MS: [2200, 2000, 1800],
+  WAVE_BUDGET: [6, 8, 10],
+  CHAIN_POINTS: [100, 200, 300, 400, 500],
+  BOSS_HIT_POINTS: 1000,
+  LEVEL_CLEAR_POINTS: 500,
+  PIP_BONUS: 100,
+  INPUT_GUARD_MS: 350
+};
+
+/* ---------------- palette : six colours, nothing else ---------------- */
+var VOID = "#0D121C", BRICK = "#3A2233", AMBER = "#FFB020", STEEL = "#E8F3F8",
+    MAG = "#FF4F7B", GREEN = "#6EE07A", TINT = "#70777F";
+
+var W = 960, H = 540, STEP = 1 / 120;
+var LANE_NAMES = ["RIVETS STREET", "MARKET BACKLOT", "THE LOCK"];
+var TEACH = ["SHOVE A THUG INTO THE ONES BEHIND HIM",
+             "WHERE YOU STAND PICKS WHICH WAY HE FLIES",
+             "RENEE IS BEHIND THAT GATE"];
+var BOSS_HINT = ["BRASSNECK - SHOVE A GRUNT INTO HIM",
+                 "TWO-COAT - ONLY A CHAINED GRUNT HURTS HIM",
+                 "THE KEEPER - ONLY A CHAINED GRUNT HURTS HIM"];
+
+/* ---------------- canvas ---------------- */
+var cv = document.getElementById("c"), ctx = cv.getContext("2d");
+function fit() {
+  var s = Math.min(window.innerWidth / W, window.innerHeight / H);
+  if (!(s > 0)) s = 1;
+  cv.style.width = Math.round(W * s) + "px";
+  cv.style.height = Math.round(H * s) + "px";
+}
+window.addEventListener("resize", fit);
+
+/* ---------------- helpers ---------------- */
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function pad6(n) { var s = String(Math.max(0, Math.floor(n))); while (s.length < 6) s = "0" + s; return s; }
+function fill(x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
+function boxOut(x, y, w, h, c) {
+  fill(x, y, w, 1, c); fill(x, y + h - 1, w, 1, c);
+  fill(x, y, 1, h, c); fill(x + w - 1, y, 1, h, c);
+}
+function rrect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function fillRR(x, y, w, h, r, c) { rrect(x, y, w, h, r); ctx.fillStyle = c; ctx.fill(); }
+function fillC(x, y, r, c) { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = c; ctx.fill(); }
+function txt(s, x, y, col, size, align, alpha) {
+  ctx.font = size + "px monospace";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = align || "center";
+  ctx.globalAlpha = (alpha === undefined ? 1 : alpha);
+  ctx.fillStyle = col;
+  ctx.fillText(s, x, y);
+  ctx.globalAlpha = 1;
+}
+function txtO(s, x, y, col, size, alpha) {
+  ctx.font = size + "px monospace";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "center";
+  ctx.globalAlpha = (alpha === undefined ? 1 : alpha);
+  ctx.fillStyle = VOID;
+  ctx.fillText(s, x - 1, y); ctx.fillText(s, x + 1, y);
+  ctx.fillText(s, x, y - 1); ctx.fillText(s, x, y + 1);
+  ctx.fillStyle = col;
+  ctx.fillText(s, x, y);
+  ctx.globalAlpha = 1;
+}
+function ease(u) {
+  if (u < 0) u = 0; if (u > 1) u = 1;
+  return u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+}
+
+/* ---------------- state ---------------- */
+var state = "TITLE", run = null, best = 0, keys = {}, animT = 0;
+try { best = parseInt(localStorage.getItem("shove.best") || "0", 10) || 0; } catch (e) { best = 0; }
+if (!(best >= 0)) best = 0;
+function saveBest() { try { localStorage.setItem("shove.best", String(best)); } catch (e) {} }
+
+/* rain : the only looping motion in the game (art 6) */
+var rain = [];
+for (var ri = 0; ri < 24; ri++) rain.push({ x: (ri * 137.5) % W, y: 96 + ((ri * 83) % 264) });
+
+/* fixed skyline slabs + wet reflections (static, art 3) */
+var SKY = (function () {
+  var out = [], bases = [196, 268, 344], alphas = [0.4, 0.65, 1], b;
+  for (b = 0; b < 3; b++) {
+    var cols = [], x = 0, i = 0;
+    while (x < W) {
+      var w = 32 + ((i * 13 + b * 7) % 33);
+      var h = 24 + ((i * 5 + b * 3) % 5) * 12;
+      cols.push([x, w, h]);
+      x += w; i++;
+    }
+    out.push({ base: bases[b], a: alphas[b], cols: cols });
+  }
+  return out;
+})();
+var REFLECT = (function () {
+  var a = [], i;
+  for (i = 0; i < 12; i++) a.push({ x: (i * 83 + 17) % 880, y: 372 + ((i * 37) % 164), w: 40 + ((i * 29) % 80) });
+  return a;
+})();
+
+function newPlayer() {
+  return { x: 140, lane: 1, y: TUNE.LANE_Y[1], from: 0, to: 0, snapT: 0, face: 1,
+           atk: 0, wind: 0, tickT: 0, hurtT: 0, invulnT: 0, moving: false };
+}
+function startRun() {
+  run = {
+    score: 0, level: 0, pips: TUNE.HEALTH_PIPS, newBest: false, p: newPlayer(),
+    grunts: [], throws: [], boss: null,
+    phase: "wave", waveIx: 0, waveLeft: 0, spawnT: 0, spawnX: 984,
+    flank: 0, flankT: 0,
+    bossBudget: 0, bossSpawnT: 0,
+    dots: [], falls: [], spanks: [], pops: [], tally: null,
+    hint: "", hintT: 0, hintQ: [],
+    seen: { empty: false, chain: false, low: false },
+    stageT: 0, fromClear: false, guard: 0, rescueT: 0
+  };
+  startLevel(0, false);
+}
+function startLevel(i, fromClear) {
+  var r = run;
+  r.level = i; r.fromClear = fromClear;
+  r.grunts.length = 0; r.throws.length = 0; r.boss = null;
+  r.dots.length = 0; r.falls.length = 0; r.spanks.length = 0; r.pops.length = 0; r.tally = null;
+  r.pips = TUNE.HEALTH_PIPS;
+  r.p = newPlayer();
+  r.hint = ""; r.hintT = 0; r.hintQ.length = 0;
+  r.phase = "wave"; r.waveIx = 0; r.bossBudget = 0;
+  beginWave();
+  r.stageT = 1.2;
+  state = "STAGE";
+}
+function beginWave() {
+  var r = run, i = r.level, w = r.waveIx;
+  r.waveLeft = TUNE.WAVE_COUNTS[i][w];
+  r.spawnT = (w === 0) ? 0.6 : 0.9;
+  r.spawnX = 984;
+  r.flank = ((i === 1 && w === 1) || i === 2) ? 1 : 0;
+  if (r.flank) r.waveLeft -= 1;            /* the flanker is one of the wave's bodies */
+  r.flankT = 0.9;
+}
+function startBoss() {
+  var r = run, lv = r.level, T = TUNE;
+  r.phase = "boss";
+  r.boss = { x: 990, hp: T.BOSS_HP[lv], st: "walk", t: 0, cool: 0, flash: 0, stagT: 0,
+             pbFrom: 0, pbTo: 0, pbT: 0, face: -1, teleMax: 1, enter: true };
+  r.bossBudget = T.WAVE_BUDGET[lv];
+  r.bossSpawnT = 1.6;
+  pushHint(BOSS_HINT[lv], 1.8);
+}
+function gameOver() {
+  var r = run;
+  r.pips = 0;
+  r.guard = TUNE.INPUT_GUARD_MS / 1000;
+  state = "GAME OVER";
+}
+function levelClear() {
+  var r = run, T = TUNE;
+  r.boss.hp = 0;
+  bump(T.LEVEL_CLEAR_POINTS);
+  if (r.level < 2) {
+    startLevel(r.level + 1, true);
+  } else {
+    bump(r.pips * T.PIP_BONUS);
+    r.rescueT = 0;
+    r.guard = T.INPUT_GUARD_MS / 1000;
+    state = "RESCUE";
+  }
+}
+
+/* ---------------- scoring : every point goes through bump() ---------- */
+function pop(text, x, y, size, col) {
+  var r = run;
+  r.pops.push({ t: text, x: clamp(x, 40, 920), y: clamp(y, 200, 492), s: size, c: col || AMBER, life: 0.5, age: 0 });
+  while (r.pops.length > 4) r.pops.shift();
+}
+function bump(n) {
+  var r = run;
+  r.score += n;
+  if (r.score > best) { best = r.score; r.newBest = true; saveBest(); }
+}
+function addScore(n, x, y, size) { bump(n); pop("+" + n, x, y, size || 22, AMBER); }
+
+/* ---------------- hints : one line at a time, queue of 2 ------------ */
+function pushHint(s, dur) {
+  var r = run;
+  if (r.hintQ.length >= 2) return;
+  r.hintQ.push({ s: s, d: dur });
+}
+function updateHints(dt) {
+  var r = run;
+  if (r.hintT > 0) { r.hintT -= dt; if (r.hintT <= 0) { r.hintT = 0; r.hint = ""; } }
+  if (r.hintT <= 0 && r.hintQ.length) { var h = r.hintQ.shift(); r.hint = h.s; r.hintT = h.d; }
+}
+
+/* ---------------- particles : 48 dot ceiling ------------------------- */
+function addDot(x, y, vx, vy, life, r0, r1, col, a0, a1) {
+  var r = run;
+  if (r.dots.length >= 48) r.dots.shift();
+  r.dots.push({ x: x, y: y, vx: vx, vy: vy, t: 0, life: life, r0: r0, r1: r1, c: col, a0: a0, a1: a1 });
+}
+function shoveSparks(x, y, dir) {
+  var base = dir > 0 ? 0 : Math.PI, i;
+  for (i = 0; i < 6; i++) {
+    var a = base + (Math.random() - 0.5) * (Math.PI * 2 / 3);
+    addDot(x, y, Math.cos(a) * 180, Math.sin(a) * 180, 0.15, 2, 2, AMBER, 1, 1);
+  }
+}
+function bossShards(x, y) {
+  var i;
+  for (i = 0; i < 10; i++) {
+    var a = Math.random() * Math.PI * 2;
+    addDot(x, y, Math.cos(a) * 220, Math.sin(a) * 220, 0.25, 2, 2, STEEL, 1, 1);
+  }
+}
+
+/* ---------------- input ---------------- */
+window.addEventListener("keydown", function (e) {
+  var c = e.code;
+  if (c === "ArrowLeft" || c === "ArrowRight" || c === "ArrowUp" || c === "ArrowDown" ||
+      c === "Space" || c === "Enter") e.preventDefault();
+  keys[c] = true;
+  if (e.repeat) return;
+  onPress(c);
+});
+window.addEventListener("keyup", function (e) { keys[e.code] = false; });
+window.addEventListener("blur", function () {
+  keys = {};
+  if (state === "PLAY") state = "PAUSED";
+});
+document.addEventListener("visibilitychange", function () {
+  if (document.hidden) { keys = {}; if (state === "PLAY") state = "PAUSED"; }
+});
+
+function onPress(c) {
+  var isStart = (c === "Space" || c === "Enter");
+  if (state === "TITLE") {
+    if (isStart || c === "KeyR") startRun();
+  } else if (state === "STAGE") {
+    if (c === "KeyR") startRun();
+  } else if (state === "PLAY") {
+    if (c === "Space") pressShove();
+    else if (c === "KeyP") state = "PAUSED";
+    else if (c === "KeyR") startRun();
+  } else if (state === "PAUSED") {
+    if (c === "KeyP") state = "PLAY";
+    else if (c === "KeyR") startRun();
+  } else if (state === "GAME OVER" || state === "RESCUE") {
+    if (run.guard <= 0 && (isStart || c === "KeyR")) startRun();
+  }
+}
+function pressShove() {
+  var p = run.p;
+  if (p.atk > 0) return;
+  p.atk = TUNE.SHOVE_LOCKOUT_MS / 1000;
+  p.wind = TUNE.SHOVE_WINDUP_MS / 1000;
+  p.tickT = 0;
+}
+
+/* ---------------- the shove : box in the facing direction ------------ */
+function resolveShove() {
+  var r = run, p = r.p, T = TUNE;
+  var x0 = p.face > 0 ? p.x - 13 : p.x - 13 - T.SHOVE_REACH;
+  var x1 = p.face > 0 ? p.x + 13 + T.SHOVE_REACH : p.x + 13;
+  var g = null, gd = 1e9, i, d, q;
+  for (i = 0; i < r.grunts.length; i++) {
+    q = r.grunts[i];
+    if (q.lane !== p.lane) continue;                 /* same lane only */
+    if (q.x + 12 < x0 || q.x - 12 > x1) continue;
+    d = Math.abs(q.x - p.x);
+    if (d < gd) { gd = d; g = q; }                   /* nearest in the box */
+  }
+  var b = r.boss, hitB = false, bd = 1e9;
+  if (b && b.hp > 0 && b.x + 28 > x0 && b.x - 28 < x1) { hitB = true; bd = Math.abs(b.x - p.x); }
+  if (g && (!hitB || gd <= bd)) {
+    launch(g);
+  } else if (hitB) {
+    clank(b.x + (p.face > 0 ? -28 : 28), 410, false);  /* the boss is not a target */
+  } else if (!r.seen.empty) {
+    r.seen.empty = true;
+    pushHint("GET CLOSE AND FACE HIM", 1.8);
+  }
+}
+function clank(x, y, loneIntoArmour) {
+  var r = run;
+  r.spanks.push({ x: clamp(x, 8, 952), y: y, t: 0 });
+  pop("CLANK", clamp(x, 60, 900), y - 46, 22, TINT);
+  if (loneIntoArmour && !r.seen.chain) { r.seen.chain = true; pushHint("NEEDS A CHAIN", 1.2); }
+}
+function launch(g) {
+  var r = run, p = r.p, i;
+  for (i = 0; i < r.grunts.length; i++) if (r.grunts[i] === g) { r.grunts.splice(i, 1); break; }
+  r.throws.push({
+    x: g.x, y: TUNE.LANE_Y[g.lane], dir: p.face, t: 0, bowled: 0,
+    bossDone: false, trailT: 0, sx: g.x, sy: TUNE.LANE_Y[g.lane] - 22
+  });
+  addScore(TUNE.CHAIN_POINTS[0], g.x, TUNE.LANE_Y[g.lane] - 56, 22);   /* 100 on launch */
+  shoveSparks(g.x, TUNE.LANE_Y[g.lane] - 22, p.face);
+}
+
+/* ---------------- player --------------------------------------------- */
+function updatePlayer(dt) {
+  var r = run, p = r.p, T = TUNE;
+  if (p.invulnT > 0) p.invulnT -= dt;
+  if (p.hurtT > 0) p.hurtT -= dt;
+  if (p.tickT > 0) p.tickT -= dt;
+
+  if (p.atk > 0) {
+    p.atk -= dt;
+    if (p.wind > 0) {
+      p.wind -= dt;
+      if (p.wind <= 0) { p.wind = 0; resolveShove(); p.tickT = 0.12; }
+    }
+    if (p.atk < 0) p.atk = 0;
+  }
+
+  var l = keys.ArrowLeft || keys.KeyA, rg = keys.ArrowRight || keys.KeyD;
+  var f = (p.wind > 0) ? 0.4 : 1;                    /* 40 % speed during the wind-up */
+  p.moving = false;
+  if (l && !rg) { p.x -= T.PLAYER_SPEED * f * dt; p.face = -1; p.moving = true; }
+  else if (rg && !l) { p.x += T.PLAYER_SPEED * f * dt; p.face = 1; p.moving = true; }
+  p.x = clamp(p.x, T.PLAYER_X_MIN, T.PLAYER_X_MAX);
+
+  var up = keys.ArrowUp || keys.KeyW, dn = keys.ArrowDown || keys.KeyS;
+  if (p.snapT > 0) {
+    p.snapT -= dt;
+    p.y = p.from + (p.to - p.from) * ease(1 - p.snapT / (T.LANE_SNAP_MS / 1000));
+    if (p.snapT <= 0) { p.snapT = 0; p.y = p.to; }
+    p.moving = false;
+  } else if (up && p.lane === 1) {
+    p.lane = 0; p.from = p.y; p.to = T.LANE_Y[0]; p.snapT = T.LANE_SNAP_MS / 1000;
+  } else if (dn && p.lane === 0) {
+    p.lane = 1; p.from = p.y; p.to = T.LANE_Y[1]; p.snapT = T.LANE_SNAP_MS / 1000;
+  }
+}
+function hurt(n) {
+  var r = run, p = r.p;
+  if (p.invulnT > 0) return;                          /* 0.6 s of grace */
+  r.pips -= n;
+  p.invulnT = TUNE.HIT_INVULN_MS / 1000;
+  p.hurtT = 0.2;
+  if (r.pips <= 0) gameOver();
+}
+
+/* ---------------- boss : never shovable, only a launched grunt hurts -- */
+function solidBoss() {
+  var r = run, b = r.boss, p = r.p;
+  if (!b || b.hp <= 0) return;
+  if (p.x + 13 > b.x - 28 && p.x - 13 < b.x + 28) {
+    var L = b.x - 41, R = b.x + 41, t = (p.x < b.x) ? L : R;
+    if (t > TUNE.PLAYER_X_MAX) t = L;                 /* no room on the right: step out left */
+    p.x = clamp(t, TUNE.PLAYER_X_MIN, TUNE.PLAYER_X_MAX);
+    hurt(TUNE.BOSS_CONTACT_PIPS);
+  }
+}
+function updateBoss(dt) {
+  var r = run, b = r.boss, p = r.p, T = TUNE, lv = r.level;
+  if (!b) return;
+  if (b.flash > 0) b.flash -= dt;
+  if (b.enter && b.pbT <= 0) {                          /* slides in to his anchor */
+    b.x -= T.BOSS_ENTER_SPEED * dt;
+    b.face = -1;
+    if (b.x <= T.BOSS_X_ANCHOR[lv]) { b.x = T.BOSS_X_ANCHOR[lv]; b.enter = false; }
+    return;
+  }
+  if (b.pbT > 0) {
+    b.pbT -= dt;
+    b.x = b.pbFrom + (b.pbTo - b.pbFrom) * ease(1 - b.pbT / 0.24);
+    if (b.pbT <= 0) b.x = b.pbTo;
+  }
+  if (b.stagT > 0) b.stagT -= dt;
+  if (b.cool > 0) b.cool -= dt;
+  b.face = (p.x >= b.x) ? 1 : -1;
+
+  var gap = Math.max(0, Math.abs(p.x - b.x) - 28 - 13);
+  if (b.st === "walk") {
+    if (b.stagT <= 0 && b.cool <= 0 && gap <= T.BOSS_REACH) {
+      b.st = "tele";
+      b.t = T.BOSS_TELEGRAPH_MS[lv] / 1000;
+      b.teleMax = b.t;
+    } else if (b.stagT <= 0 && gap > 41) {
+      b.x += (p.x > b.x ? 1 : -1) * T.BOSS_SPEED[lv] * dt;
+    }
+  } else if (b.st === "tele") {
+    b.t -= dt;
+    if (b.t <= 0) {
+      if (gap <= T.BOSS_REACH + 14) hurt(T.BOSS_HIT_PIPS);
+      b.st = "swing"; b.t = 0.12;
+    }
+  } else if (b.st === "swing") {
+    b.t -= dt;
+    if (b.t <= 0) { b.st = "walk"; b.cool = T.BOSS_COOLDOWN_MS[lv] / 1000; }
+  }
+  if (b.hp > 0) b.x = clamp(b.x, T.BOSS_X_MIN, T.BOSS_X_MAX);
+}
+
+/* ---------------- grunts : telegraphed swing, same lane only -------- */
+function lineClear(g, dirx) {
+  /* hold 56 px behind the thug ahead so a wave reads as one line */
+  var r = run, i, q, d;
+  for (i = 0; i < r.grunts.length; i++) {
+    q = r.grunts[i];
+    if (q === g) continue;
+    d = (q.x - g.x) * dirx;
+    if (d > 0 && d < 56) return false;
+  }
+  return true;
+}
+function updateGrunts(dt) {
+  var r = run, p = r.p, T = TUNE, i, g, dx, ad, gap, dirx;
+  var walk = T.GRUNT_WALK[r.level], teleS = T.GRUNT_TELEGRAPH_MS[r.level] / 1000;
+  for (i = r.grunts.length - 1; i >= 0; i--) {
+    g = r.grunts[i];
+    dx = p.x - g.x; ad = Math.abs(dx); gap = ad - 25;
+    if (g.st === "walk") {
+      if (g.lane === p.lane && gap <= T.GRUNT_RANGE) { g.st = "tele"; g.t = teleS; g.teleMax = teleS; }
+      else if (ad > 6) {
+        dirx = dx > 0 ? 1 : -1;
+        if (g.flank || lineClear(g, dirx)) g.x += dirx * walk * dt;
+      }
+      g.face = dx >= 0 ? 1 : -1;
+    } else if (g.st === "tele") {
+      g.t -= dt;
+      if (g.t <= 0) {
+        if (g.lane === p.lane && gap <= T.GRUNT_RANGE + 14) hurt(T.GRUNT_ATTACK_PIPS);
+        g.st = "swing"; g.t = 0.12;
+      }
+    } else if (g.st === "swing") {
+      g.t -= dt;
+      if (g.t <= 0) { g.st = "cool"; g.t = T.GRUNT_COOLDOWN_MS / 1000; }
+    } else {
+      g.t -= dt;
+      if (g.t <= 0) g.st = "walk";
+    }
+    if (g.x < -40) r.grunts.splice(i, 1);              /* walked off the left edge: gone */
+  }
+}
+
+/* ---------------- launched thug : the chain (one collision rule) ----- */
+function updateThrows(dt) {
+  var r = run, T = TUNE, i, j, th, g, b = r.boss, pts, n, life;
+  for (i = r.throws.length - 1; i >= 0; i--) {
+    th = r.throws[i];
+    th.t += dt;
+    life = T.LAUNCH_LIFE_MS / 1000;
+    if (th.t >= life || th.x < -30 || th.x > W + 30) { r.throws.splice(i, 1); continue; }
+    th.x += th.dir * T.LAUNCH_SPEED * dt;
+
+    th.trailT -= dt;
+    if (th.trailT <= 0 && th.t < life - 0.12) {
+      th.trailT = 0.03;
+      addDot(th.x, th.y - 22, 0, 0, 0.18, 5, 2, MAG, 0.6, 0.2);
+    }
+
+    /* pierces every live grunt, either lane, each grunt bowled once */
+    for (j = r.grunts.length - 1; j >= 0; j--) {
+      g = r.grunts[j];
+      if (Math.abs(g.x - th.x) > 26) continue;
+      r.grunts.splice(j, 1);
+      th.bowled++;
+      n = Math.min(th.bowled + 1, T.CHAIN_POINTS.length);
+      pts = T.CHAIN_POINTS[n - 1];
+      addScore(pts, g.x, T.LANE_Y[g.lane] - 56, 22);
+      r.falls.push({ x: g.x, y: T.LANE_Y[g.lane], t: 0 });
+      r.tally = { t: "X" + n, x: clamp(th.sx, 40, 920), y: clamp(th.sy - 40, 200, 492), age: 0 };
+    }
+
+    /* boss: one resolution per launch, then the thug is gone */
+    if (b && b.hp > 0 && !th.bossDone && Math.abs(th.x - b.x) < 12 + 28) {
+      th.bossDone = true;
+      var edge = b.x + (th.dir > 0 ? -28 : 28);
+      if (T.BOSS_ARMOURED[r.level] && th.bowled < 1) {
+        clank(edge, 420, true);                       /* lone grunt, armoured boss: no damage */
+      } else {
+        b.hp -= T.BOSS_DMG_PER_GRUNT;
+        b.flash = 0.12;
+        b.enter = false;
+        b.pbFrom = b.x;
+        b.pbTo = clamp(b.x + th.dir * T.BOSS_PUSH, T.BOSS_X_MIN, T.BOSS_X_MAX);
+        b.pbT = 0.24;
+        b.stagT = T.BOSS_STAGGER_MS / 1000;
+        b.st = "walk"; b.cool = 0; b.t = 0;
+        addScore(T.BOSS_HIT_POINTS, clamp(b.x, 120, 840), 318, 28);
+        bossShards(clamp(edge, 8, 952), 420);
+        if (b.hp <= 0) { levelClear(); return; }
+      }
+      r.throws.splice(i, 1);
+    }
+  }
+}
+
+/* ---------------- spawns --------------------------------------------- */
+function spawnGrunt(x, lane, flank) {
+  run.grunts.push({ x: x, lane: lane, st: "walk", t: 0, face: -1, flank: flank, teleMax: 1 });
+}
+function updateSpawns(dt) {
+  var r = run, T = TUNE, lv = r.level, gap;
+  if (r.phase === "wave") {
+    if (r.waveLeft > 0) {
+      r.spawnT -= dt;
+      if (r.spawnT <= 0) {
+        spawnGrunt(r.spawnX, (r.waveIx + r.waveLeft) % 2, false);
+        r.waveLeft--;
+        r.spawnT = T.WAVE_SPAWN_MS / 1000;
+        gap = T.WAVE_SPACING[0] + Math.random() * (T.WAVE_SPACING[1] - T.WAVE_SPACING[0]);
+        r.spawnX = Math.min(r.spawnX + gap, 1140);     /* staggered, but never far off-stage */
+      }
+    } else if (r.flank) {
+      r.flankT -= dt;
+      if (r.flankT <= 0) { spawnGrunt(-24, 1, true); r.flank = 0; }
+    } else if (r.grunts.length === 0 && r.throws.length === 0) {
+      if (r.waveIx === 0) { r.waveIx = 1; beginWave(); }
+      else startBoss();
+    }
+  } else if (r.phase === "boss" && r.boss && r.boss.hp > 0) {
+    if (r.bossBudget > 0) {
+      r.bossSpawnT -= dt;
+      if (r.bossSpawnT <= 0) {
+        spawnGrunt(984, Math.random() < 0.5 ? 0 : 1, false);
+        r.bossBudget--;
+        r.bossSpawnT = T.WAVE_SPAWN_INTERVAL_MS[lv] / 1000;
+      }
+    } else if (r.grunts.length === 0 && r.throws.length === 0) {
+      r.bossBudget = Math.ceil(r.boss.hp / T.BOSS_DMG_PER_GRUNT) + 1;   /* never a softlock */
+      r.bossSpawnT = 1.0;
+    }
+  }
+}
+
+/* ---------------- transient fx --------------------------------------- */
+function updateFx(dt) {
+  var r = run, i, d;
+  for (i = r.pops.length - 1; i >= 0; i--) { r.pops[i].age += dt; if (r.pops[i].age >= r.pops[i].life) r.pops.splice(i, 1); }
+  for (i = r.falls.length - 1; i >= 0; i--) { r.falls[i].t += dt; if (r.falls[i].t >= 0.3) r.falls.splice(i, 1); }
+  for (i = r.spanks.length - 1; i >= 0; i--) { r.spanks[i].t += dt; if (r.spanks[i].t >= 0.12) r.spanks.splice(i, 1); }
+  if (r.tally) { r.tally.age += dt; if (r.tally.age >= 0.5) r.tally = null; }
+  for (i = r.dots.length - 1; i >= 0; i--) {
+    d = r.dots[i];
+    d.t += dt; d.x += d.vx * dt; d.y += d.vy * dt;
+    if (d.t >= d.life) r.dots.splice(i, 1);
+  }
+}
+function updatePlay(dt) {
+  var r = run;
+  updatePlayer(dt);
+  updateBoss(dt);
+  solidBoss();
+  if (state !== "PLAY") { updateFx(dt); return; }
+  updateGrunts(dt);
+  if (state !== "PLAY") { updateFx(dt); return; }
+  updateThrows(dt);
+  if (state !== "PLAY") { updateFx(dt); return; }
+  updateSpawns(dt);
+  updateHints(dt);
+  if (r.pips <= 4 && r.pips > 0 && !r.seen.low) {
+    r.seen.low = true;
+    pushHint("LOW HEALTH - CLEAR THE STAGE TO REFILL", 1.8);
+  }
+  updateFx(dt);
+}
+
+/* ---------------- fixed step ---------------- */
+function step(dt) {
+  if (state === "PAUSED") return;                     /* pause freezes everything */
+  animT += dt;
+  var i, d;
+  for (i = 0; i < rain.length; i++) {                 /* the only looping motion */
+    d = rain[i];
+    d.y += 220 * dt; d.x += 220 * dt * 0.268;
+    if (d.y > 360) { d.y = 96; d.x = (d.x + 300) % W; }
+    if (d.x > W) d.x -= W;
+  }
+  if (state === "TITLE") return;
+  if (state === "STAGE") {
+    run.stageT -= dt;
+    if (run.stageT <= 0) { run.stageT = 0; state = "PLAY"; }
+    return;
+  }
+  if (state === "PLAY") { updatePlay(dt); return; }
+  if (state === "GAME OVER") {
+    if (run.guard > 0) run.guard -= dt;
+    updateFx(dt);
+    return;
+  }
+  if (state === "RESCUE") {
+    if (run.guard > 0) run.guard -= dt;
+    run.rescueT += dt;
+    updateFx(dt);
+  }
+}
+
+/* ======================= draw ======================== */
+function drawRain() {
+  ctx.save();
+  ctx.strokeStyle = STEEL;
+  ctx.globalAlpha = 0.10;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (var i = 0; i < rain.length; i++) {
+    var d = rain[i];
+    ctx.moveTo(Math.round(d.x) + 0.5, Math.round(d.y) + 0.5);
+    ctx.lineTo(Math.round(d.x) - 3 + 0.5, Math.round(d.y) + 12 + 0.5);
+  }
+  ctx.stroke();
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+function drawSign(lv) {
+  if (lv === 1) {
+    fill(0, 130, W, 1, BRICK);
+    var xs = [100, 260, 420, 580, 740, 900];
+    for (var j = 0; j < xs.length; j++) fillRR(xs[j] - 4, 130, 8, 14, 4, MAG);
+    return;
+  }
+  var c = (lv === 2) ? TINT : AMBER;
+  fill(640, 130, 160, 6, c);
+  for (var k = 0; k < 5; k++) fillC(656 + k * 32, 124, 3, c);
+}
+function drawBackdrop(lv) {
+  fill(0, 0, W, H, VOID);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 96, W, 264); ctx.clip();
+  for (var b = 0; b < SKY.length; b++) {
+    var band = SKY[b], i, c;
+    ctx.globalAlpha = band.a;
+    for (i = 0; i < band.cols.length; i++) {
+      c = band.cols[i];
+      fill(c[0], band.base - c[2], c[1], 360 - (band.base - c[2]), BRICK);
+    }
+    ctx.globalAlpha = 0.08;
+    for (i = 0; i < 6; i++) fill(110 + b * 230 + i * 14, 300 + b * 16, 4, 4, STEEL);
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+  drawSign(lv);
+  fill(0, 360, W, 6, BRICK);                           /* kerb */
+  fill(0, 366, W, H - 366, VOID);                      /* belt */
+  ctx.globalAlpha = 0.18;
+  for (var r = 0; r < REFLECT.length; r++) fill(REFLECT[r].x, REFLECT[r].y, REFLECT[r].w, 1, AMBER);
+  ctx.globalAlpha = 0.12;
+  for (var y = 409; y <= 469; y += 60) {
+    for (var x = 0; x < W; x += 32) fill(x, y, 18, 2, STEEL);   /* lane guides */
+  }
+  ctx.globalAlpha = 1;
+  /* lamp pool : the one gradient in the game, lighting the fight itself */
+  ctx.save();
+  ctx.translate(480, 410);
+  ctx.scale(1, 0.3);
+  var g = ctx.createRadialGradient(0, 0, 0, 0, 0, 300);
+  g.addColorStop(0, "rgba(255,176,32,0.10)");
+  g.addColorStop(1, "rgba(255,176,32,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0, 0, 300, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  fill(460, 96, 40, 8, STEEL);                         /* lamp head */
+  drawRain();
+}
+function drawRenee(x, y) {
+  fillRR(x - 10, y - 20, 20, 20, 7, GREEN);
+  fillC(x, y - 26, 5.5, GREEN);
+  fill(x - 10, y - 34, 20, 4, GREEN);
+}
+function drawGate(fall) {
+  var gx = 884, gy = 296, gw = 60, gh = 178;
+  ctx.save();
+  if (fall > 0) { ctx.translate(944, 474); ctx.rotate(fall * Math.PI / 2); ctx.translate(-944, -474); }
+  fill(gx, gy, 8, gh, BRICK);
+  fill(gx + gw - 8, gy, 8, gh, BRICK);
+  fill(gx, gy, gw, 8, BRICK);
+  fill(gx, gy + gh - 8, gw, 8, BRICK);
+  fill(gx + 8, gy + 8, 3, gh - 16, GREEN);             /* the gate's green inner bar */
+  ctx.restore();
+}
+function drawBelt(lv) {
+  if (lv === 2) {
+    drawRenee(908, 470);                                /* visible from frame one of L3 */
+    var fall = (state === "RESCUE") ? clamp(run.rescueT / 0.4, 0, 1) : 0;
+    drawGate(fall);
+  }
+}
+function drawHero(p) {
+  var f = p.face, x = p.x, y = p.y, lean = 0, bob = 0;
+  if (p.wind > 0) lean = -f * 6;                       /* the wind-up tell */
+  else if (p.hurtT > 0) lean = -f * 6;
+  if (p.moving && p.snapT <= 0 && p.wind <= 0) bob = (Math.floor(animT / 0.16) % 2 === 0) ? 0 : -2;
+  var bx = x + lean, by = y + bob;
+  ctx.save();
+  ctx.globalAlpha = p.invulnT > 0 ? 0.6 : 1;           /* steady, never a blink */
+  fill(bx - 8, by - 8, 6, 8, BRICK);
+  fill(bx + 2, by - 8, 6, 8, BRICK);
+  fillRR(bx - 13, by - 32, 26, 26, 8, STEEL);
+  fillC(bx, by - 38, 6.5, STEEL);
+  fill(bx - 13, by - 46, 26, 5, BRICK);                /* flat cap */
+  fill(f > 0 ? bx + 13 : bx - 21, by - 44, 8, 3, BRICK);
+  fillC(bx + f * (p.wind > 0 ? 3 : 11), by - 24, 6, AMBER);   /* the amber fist = facing */
+  ctx.restore();
+  /* reach tick : 44 px on the lane line, in the facing direction */
+  var ta = 0;
+  if (p.wind > 0) ta = 0.6;
+  else if (p.tickT > 0) ta = 0.6 * (p.tickT / 0.12);
+  if (ta > 0 && p.snapT <= 0) {
+    ctx.globalAlpha = ta;
+    fill(f > 0 ? x + 13 : x - 13 - TUNE.SHOVE_REACH, y - 2, TUNE.SHOVE_REACH, 2, AMBER);
+    ctx.globalAlpha = 1;
+  }
+}
+function drawGrunt(g) {
+  var lv = run.level, y = TUNE.LANE_Y[g.lane], f = g.face || -1, x = g.x;
+  var accent = (lv === 0) ? AMBER : (lv === 2 ? TINT : null);
+  var lean = 0, arc = 0, bob = 0;
+  if (g.st === "tele") {
+    arc = clamp(1 - g.t / g.teleMax, 0, 1);
+    lean = -f * 5;
+  } else if (g.st === "swing") lean = -f * 5;
+  else if (g.st === "walk") bob = (Math.floor(animT / 0.2) % 2 === 0) ? 0 : -2;
+  var bx = x + lean, by = y + bob;
+  fill(bx - 8, by - 7, 5, 7, BRICK);
+  fill(bx + 3, by - 7, 5, 7, BRICK);
+  fillRR(bx - 12, by - 32, 24, 25, 8, MAG);
+  if (accent) fill(bx - 12, by - 29, 24, 4, accent);
+  fillC(bx, by - 38, 6, MAG);
+  if (arc > 0) {                                       /* the telegraph IS the arc's length */
+    ctx.save();
+    ctx.strokeStyle = STEEL;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    var ax = bx + f * 10, ay = by - 24;
+    var a0 = f > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+    ctx.arc(ax, ay, 16, a0, a0 + f * (Math.PI / 2) * arc, f < 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (g.st === "swing") fill(f > 0 ? bx + 8 : bx - 20, by - 26, 12, 4, STEEL);
+  if (g.flank && x < 24) fill(4, y - 2, 16, 4, MAG);  /* flanker edge tick */
+}
+function drawThrow(th) {
+  ctx.save();
+  ctx.translate(th.x, th.y - 22);
+  ctx.rotate(th.dir * th.t * 720 * Math.PI / 180);
+  fillRR(-12, -20, 24, 25, 8, MAG);
+  fillC(0, -26, 6, MAG);
+  ctx.restore();
+}
+function drawBoss(b) {
+  var lv = run.level, top = 372, h = 96, lean = 0;
+  if (b.st === "tele") lean = -b.face * 10 * clamp(1 - b.t / b.teleMax, 0, 1);
+  else if (b.stagT > 0) lean = -b.face * 4;
+  var bx = b.x + lean;
+  var body = (lv === 0) ? AMBER : (lv === 1 ? MAG : TINT);
+  ctx.save();
+  ctx.globalAlpha = (b.stagT > 0) ? 0.85 : 1;
+  if (lv === 1) fill(bx - 20, top + 8, 56, 40, TINT);          /* TWO-COAT's second coat */
+  fill(bx - 28, top, 56, h, body);
+  fill(bx - 12, top + 10, 24, 4, STEEL);                       /* the eyes bar */
+  if (lv === 0) {                                              /* BRASSNECK's shoulder horn */
+    ctx.beginPath();
+    ctx.moveTo(bx + 10, top); ctx.lineTo(bx + 26, top); ctx.lineTo(bx + 26, top - 14);
+    ctx.closePath(); ctx.fillStyle = AMBER; ctx.fill();
+  } else if (lv === 2) fillC(bx, 420, 7, STEEL);               /* THE KEEPER's key ring */
+  if (b.flash > 0) fill(bx - 28, top, 56, h, STEEL);
+  ctx.restore();
+  if (b.st === "tele") {                                       /* 70 px reach bar telegraph */
+    var len = TUNE.BOSS_REACH * clamp(1 - b.t / b.teleMax, 0, 1);
+    var ty = TUNE.LANE_Y[run.p.lane] - 2;
+    fill(b.face > 0 ? bx + 28 : bx - 28 - len, ty, len, 2, STEEL);
+  } else if (b.st === "swing") {
+    fill(b.face > 0 ? bx + 20 : bx - 40, 410, 20, 6, STEEL);
+  }
+}
+function drawFalls() {
+  var i, f, u, r = run;
+  for (i = 0; i < r.falls.length; i++) {
+    f = r.falls[i];
+    if (f.t < 0.12) {
+      fill(f.x - 12, f.y - 44, 24, 44, STEEL);                 /* 120 ms steel flash */
+    } else {
+      u = (f.t - 0.12) / 0.18;                                 /* 180 ms draw-only fall */
+      ctx.save();
+      ctx.globalAlpha = 1 - u;
+      ctx.translate(f.x, f.y - 22 + 14 * u);
+      ctx.rotate((70 * Math.PI / 180) * u);
+      fill(-12, -22, 24, 44, STEEL);
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+function drawDots() {
+  var i, d, u, rr, r = run;
+  for (i = 0; i < r.dots.length; i++) {
+    d = r.dots[i];
+    u = d.t / d.life;
+    rr = d.r0 + (d.r1 - d.r0) * u;
+    ctx.globalAlpha = d.a0 + (d.a1 - d.a0) * u;
+    fillC(d.x, d.y, rr, d.c);
+  }
+  ctx.globalAlpha = 1;
+}
+function drawSpanks() {
+  var i, s, r = run;
+  for (i = 0; i < r.spanks.length; i++) {
+    s = r.spanks[i];
+    fill(s.x - 6, s.y - 6, 12, 12, TINT);
+    fill(s.x - 6, s.y - 2, 12, 4, VOID);
+  }
+}
+function drawPops() {
+  var r = run, i, p, u, t;
+  for (i = 0; i < r.pops.length; i++) {
+    p = r.pops[i];
+    u = p.age / p.life;
+    txt(p.t, p.x, p.y - 8 * u, p.c, p.s);
+  }
+  if (r.tally) {
+    t = r.tally;
+    txt(t.t, t.x, t.y - 24 * (t.age / 0.5), AMBER, 28);
+  }
+}
+function drawPipRow(b) {
+  if (!b || b.hp <= 0) return;
+  var n = Math.ceil(b.hp / TUNE.BOSS_DMG_PER_GRUNT);
+  var wTot = (n - 1) * 16 + 12;
+  var x0 = clamp(b.x - wTot / 2, 8, W - wTot - 8);
+  for (var i = 0; i < n; i++) fill(x0 + i * 16, 340, 12, 12, AMBER);
+}
+function drawHud() {
+  var r = run, i;
+  for (i = 0; i < TUNE.HEALTH_PIPS; i++) {
+    var x = 24 + i * 24;
+    if (i < r.pips) fill(x, 20, 22, 18, STEEL);
+    else boxOut(x, 20, 22, 18, BRICK);
+  }
+  txt(r.pips + "/10" + (r.pips <= 3 ? " LOW" : ""), 272, 29, STEEL, 22, "left");
+  txt("STAGE " + (r.level + 1) + "/3", 480, 24, AMBER, 22);
+  txt(LANE_NAMES[r.level], 480, 52, STEEL, 28);
+  txt("SCORE " + pad6(r.score), 936, 24, AMBER, 28, "right");
+  txt("BEST " + pad6(best), 936, 52, STEEL, 22, "right");
+}
+function drawHint() {
+  if (run.hintT <= 0 || !run.hint) return;
+  txtO(run.hint, 480, 514, STEEL, 22);
+}
+
+function drawPlayfield(hud) {
+  var r = run, i, tick = false;
+  drawBelt(r.level);
+  if (r.boss) drawBoss(r.boss);
+  for (i = 0; i < r.grunts.length; i++) drawGrunt(r.grunts[i]);
+  drawHero(r.p);
+  for (i = 0; i < r.throws.length; i++) drawThrow(r.throws[i]);
+  drawFalls();
+  drawDots();
+  drawSpanks();
+  if (r.flank && r.flankT <= 0.3) tick = true;
+  for (i = 0; i < r.grunts.length; i++) if (r.grunts[i].flank && r.grunts[i].x < 0) tick = true;
+  if (tick) fill(4, TUNE.LANE_Y[1] - 2, 16, 4, MAG);   /* flanker edge tick, 0.30 s ahead */
+  drawPops();
+  drawPipRow(r.boss);
+  drawHint();
+  if (hud) drawHud();
+}
+function drawRescueScene() {
+  var r = run, u = clamp((r.rescueT - 0.3) / 0.6, 0, 1), e = ease(u);
+  drawGate(clamp(r.rescueT / 0.4, 0, 1));
+  drawRenee(908 + (700 - 908) * e, 470);
+  drawHero({ x: r.p.x + (760 - r.p.x) * e, y: 470, face: -1, wind: 0, tickT: 0,
+             hurtT: 0, invulnT: 0, moving: false, snapT: 0 });
+  drawFalls();
+  drawDots();
+}
+
+function dim() { ctx.globalAlpha = 0.72; fill(0, 0, W, H, VOID); ctx.globalAlpha = 1; }
+
+function drawTitle() {
+  dim();
+  txt("S H O V E", 480, 84, AMBER, 64);
+  txt("ONE BUTTON - CLEAR THE STREET - GET RENEE BACK", 480, 140, STEEL, 22);
+  txt("ONE SHOVE KNOCKS A THUG BACK. HE KNOCKS DOWN WHOEVER'S BEHIND HIM.", 480, 176, STEEL, 22);
+  var rows = [["ARROWS / WASD", "MOVE"], ["SPACE", "SHOVE - AND START"],
+              ["ENTER", "START / RESTART"], ["P", "PAUSE"], ["R", "REPLAY"]];
+  for (var i = 0; i < rows.length; i++) {
+    txt(rows[i][0], 442, 240 + i * 30, AMBER, 22, "right");
+    txt(rows[i][1], 466, 240 + i * 30, STEEL, 22, "left");
+  }
+  txt("PAD  A SHOVE - B ENTER - Y PAUSE - X REPLAY", 480, 400, BRICK, 22);
+  txt("ENTER / SPACE TO START", 480, 444, AMBER, 28);
+  txt("BEST " + pad6(best), 480, 480, STEEL, 22);
+}
+function drawStageCard() {
+  var r = run;
+  dim();
+  if (r.fromClear) txt("STAGE " + r.level + " CLEAR  +500", 480, 160, AMBER, 28);
+  txt("STAGE " + (r.level + 1) + "/3", 480, 220, STEEL, 40);
+  txt(LANE_NAMES[r.level], 480, 268, AMBER, 28);
+  txt(TEACH[r.level], 480, 330, STEEL, 22);
+}
+function drawPausedCard() {
+  dim();
+  txt("PAUSED", 480, 200, STEEL, 40);
+  txt("P  RESUME", 480, 262, STEEL, 28);
+  txt("R  RESTART", 480, 300, STEEL, 28);
+}
+function drawOverCard() {
+  var r = run;
+  dim();
+  txt("GAME OVER", 480, 150, MAG, 40);
+  txt("SCORE " + pad6(r.score), 480, 210, AMBER, 28);
+  txt("BEST " + pad6(best), 480, 244, STEEL, 22);
+  if (r.newBest) txt("NEW BEST", 480, 268, AMBER, 22);
+  txt("SPACE / ENTER / R - REPLAY", 480, 320, STEEL, 28, "center", r.guard > 0 ? 0.55 : 1);
+}
+function drawRescueCard() {
+  var r = run;
+  txt("RENEE IS SAFE", 480, 110, AMBER, 40);
+  txt("HEALTH " + r.pips + "/10  +" + (r.pips * TUNE.PIP_BONUS), 480, 164, STEEL, 22);
+  txt("SCORE " + pad6(r.score), 480, 204, AMBER, 28);
+  txt("BEST " + pad6(best), 480, 236, STEEL, 22);
+  if (r.newBest) txt("NEW BEST", 480, 260, AMBER, 22);
+  txt("SPACE / ENTER / R - REPLAY", 480, 320, STEEL, 28, "center", r.guard > 0 ? 0.55 : 1);
+}
+function render() {
+  drawBackdrop(run ? run.level : 0);
+  if (state === "TITLE") { drawTitle(); return; }
+  if (state === "RESCUE") {
+    dim();
+    drawRescueScene();
+    drawPops();
+    drawRescueCard();
+    return;
+  }
+  drawPlayfield(state === "PLAY" || state === "PAUSED");
+  if (state === "STAGE") drawStageCard();
+  else if (state === "PAUSED") drawPausedCard();
+  else if (state === "GAME OVER") drawOverCard();
+}
+
+/* ---------------- main loop : fixed 1/120 s step -------------------- */
+var lastTs = 0, acc = 0;
+function frame(ts) {
+  if (!lastTs) lastTs = ts;
+  var dt = (ts - lastTs) / 1000;
+  lastTs = ts;
+  if (dt > 0.25) dt = 0.25;
+  acc += dt;
+  var guard = 0;
+  while (acc >= STEP && guard++ < 8) { step(STEP); acc -= STEP; }
+  if (acc > STEP) acc = 0;
+  render();
+  requestAnimationFrame(frame);
+}
+fit();
+cv.focus();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
