@@ -18,4 +18,4 @@ Published by this SharpMind company.
 
 - [bouncewing-the-hollow](deliverables/bouncewing-the-hollow/index.html)
 
-- [shove-sharpmind-arcade-cabinet-08](deliverables/shove-sharpmind-arcade-cabinet-08/index.html)
+- [KNUCKLE HEAT](deliverables/shove-sharpmind-arcade-cabinet-08/index.html)

@@ -1,8 +1,40 @@
-<｜｜DSML｜｜ calls>
-<｜｜DSML｜｜ invoke name="bash">
-<｜｜DSML｜｜ parameter name="command" string="true">ls -la; echo ---; ls -la Artifacts/fd636d678c5d/ 2>/dev/null; echo ---; ls -la Repository 2>/dev/null; echo ---; ls -la Repository/deliverables 2>/dev/null</｜｜DSML｜｜ parameter>
-</｜｜DSML｜｜ invoke>
-<｜｜DSML｜｜ invoke name="bash">
-<｜｜DSML｜｜ parameter name="command" string="true">cat decisions.md 2>/dev/null | head -30; echo "--- README tail ---"; tail -20 Repository/README.md 2>/dev/null; echo "--- games count ---"; grep -c 'class="cabinet"' Repository/index.html 2>/dev/null; grep -o '[0-9][0-9] games\|[0-9][0-9] machines' Repository/index.html 2>/dev/null | head</｜｜DSML｜｜ parameter>
-</｜｜DSML｜｜ invoke>
-</｜｜DSML｜｜ calls>
+# KNUCKLE HEAT — SharpMind Arcade cabinet 08
+
+Single-file, self-contained HTML canvas arcade game from the SharpMind Company workflow.
+
+- **Published game:** `deliverables/shove-sharpmind-arcade-cabinet-08/index.html`
+- **Hero:** Jansen
+- **Goal:** fight through three levels to rescue his girlfriend Renee
+- **Style:** retro side-scrolling one-button brawler
+
+## The loop
+
+Jansen walks the belt and shoves (Space). A shoved thug flies backwards and knocks down
+any grunts lined up behind him, so a good angle chains hits into a combo. Bosses cannot
+be shoved directly; knock a grunt into them instead (later bosses need a chained grunt
+to break through).
+
+- **Levels:** RIVETS STREET → MARKET BACKLOT → THE LOCK
+- **Bosses:** BRASSNECK / TWO-COAT / THE KEEPER
+- **Win:** defeat the Level 3 boss to drop the gate and rescue Renee (`RENEE IS SAFE`)
+- **Lose:** health reaches zero (`GAME OVER`); best score is kept in `localStorage["shove.best"]`
+
+## Controls
+
+| Input | Action |
+|---|---|
+| Arrows / WASD | Move and change lane |
+| Space | Shove / start |
+| Enter | Start / restart |
+| P | Pause / resume |
+| R | Replay |
+
+Gamepad baseline: A shove, B enter, Y pause, X replay.
+
+## Publication notes
+
+- Added to the Retro Arcade showcase as cabinet **08** — **Knuckle Heat**.
+- README and showcase link use the published folder path above.
+- Post update renamed the game from its original working title **SHOVE** to **KNUCKLE HEAT**
+  and named the hero **Jansen** and the rescued character **Renee**. The localStorage key
+  `shove.best` was intentionally left unchanged so existing best scores survive the rename.
