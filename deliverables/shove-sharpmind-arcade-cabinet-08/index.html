@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SHOVE - SharpMind Arcade cabinet 08</title>
+<title>KNUCKLE HEAT - SharpMind Arcade cabinet 08</title>
 <style>
   html,body{margin:0;height:100%;background:#0D121C;overflow:hidden}
   body{display:flex;align-items:center;justify-content:center}
@@ -15,13 +15,14 @@
 <script>
 "use strict";
 /* ======================================================================
-   SHOVE  -  cabinet 08  -  SharpMind Entertainment  -  minigame prototype
+   KNUCKLE HEAT  -  cabinet 08  -  SharpMind Entertainment  -  minigame prototype
    ----------------------------------------------------------------------
-   THE LOOP : walk the belt, SPACE shoves a thug BACKWARDS; he bowls down
-   every grunt behind him (one piercing collision rule = the chain, and
-   the combo). Bosses cannot be shoved: shove a grunt INTO them.
+   THE LOOP : JANSEN walks the belt, SPACE shoves a thug BACKWARDS; he
+   bowls down every grunt behind him (one piercing collision rule = the
+   chain, and the combo). Bosses cannot be shoved: shove a grunt INTO them.
    Three blocks (RIVETS STREET / MARKET BACKLOT / THE LOCK), one gate,
-   Renee behind it. Level-3 boss down -> gate falls -> RENEE IS SAFE.
+   RENEE behind it. Level-3 boss down -> gate falls -> RENEE IS SAFE.
+   JANSEN is here to save her. IT'S KNUCKLE HEAT WHEN HE SHOVES.
    Health 10 pips at 0 -> GAME OVER. Score, best in localStorage.
    ----------------------------------------------------------------------
    Controls (SharpMind baseline, printed on the title screen):
@@ -953,8 +954,8 @@ function dim() { ctx.globalAlpha = 0.72; fill(0, 0, W, H, VOID); ctx.globalAlpha
 
 function drawTitle() {
   dim();
-  txt("S H O V E", 480, 84, AMBER, 64);
-  txt("ONE BUTTON - CLEAR THE STREET - GET RENEE BACK", 480, 140, STEEL, 22);
+  txt("KNUCKLE HEAT", 480, 84, AMBER, 64);
+  txt("JANSEN - ONE BUTTON - CLEAR THE STREET - GET RENEE BACK", 480, 140, STEEL, 22);
   txt("ONE SHOVE KNOCKS A THUG BACK. HE KNOCKS DOWN WHOEVER'S BEHIND HIM.", 480, 176, STEEL, 22);
   var rows = [["ARROWS / WASD", "MOVE"], ["SPACE", "SHOVE - AND START"],
               ["ENTER", "START / RESTART"], ["P", "PAUSE"], ["R", "REPLAY"]];
