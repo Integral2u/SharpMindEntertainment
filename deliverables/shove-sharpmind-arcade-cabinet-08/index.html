@@ -40,6 +40,8 @@ var TUNE = {
   PLAYER_SPEED: 150,
   PLAYER_X_MIN: 60,
   PLAYER_X_MAX: 900,
+  CAMERA_ANCHOR: 360,
+  CAMERA_MAX: 960,
   LANE_SNAP_MS: 100,
   SHOVE_WINDUP_MS: 120,
   SHOVE_LOCKOUT_MS: 380,
@@ -197,7 +199,7 @@ function startRun() {
   run = {
     score: 0, level: 0, pips: TUNE.HEALTH_PIPS, newBest: false, p: newPlayer(),
     grunts: [], throws: [], boss: null,
-    phase: "wave", waveIx: 0, waveLeft: 0, spawnT: 0, spawnX: 984,
+    phase: "wave", waveIx: 0, waveLeft: 0, spawnT: 0, spawnX: 0, camX: 0,
     flank: 0, flankT: 0,
     bossBudget: 0, bossSpawnT: 0,
     dots: [], falls: [], spanks: [], pops: [], tally: null,
@@ -214,6 +216,7 @@ function startLevel(i, fromClear) {
   r.dots.length = 0; r.falls.length = 0; r.spanks.length = 0; r.pops.length = 0; r.tally = null;
   r.pips = TUNE.HEALTH_PIPS;
   r.p = newPlayer();
+  r.camX = 0;
   r.hint = ""; r.hintT = 0; r.hintQ.length = 0;
   r.phase = "wave"; r.waveIx = 0; r.bossBudget = 0;
   beginWave();
@@ -224,15 +227,16 @@ function beginWave() {
   var r = run, i = r.level, w = r.waveIx;
   r.waveLeft = TUNE.WAVE_COUNTS[i][w];
   r.spawnT = (w === 0) ? 0.6 : 0.9;
-  r.spawnX = 984;
-  r.flank = ((i === 1 && w === 1) || i === 2) ? 1 : 0;
+  r.spawnX = 0;
+  r.flank = ((i === 1 && w === 1) || (i === 2)) ? 1 : 0;
   if (r.flank) r.waveLeft -= 1;            /* the flanker is one of the wave's bodies */
   r.flankT = 0.9;
 }
 function startBoss() {
   var r = run, lv = r.level, T = TUNE;
   r.phase = "boss";
-  r.boss = { x: 990, hp: T.BOSS_HP[lv], st: "walk", t: 0, cool: 0, flash: 0, stagT: 0,
+  r.p.x = clamp(r.p.x, r.camX + T.PLAYER_X_MIN, r.camX + T.BOSS_X_ANCHOR[lv] - 150);
+  r.boss = { x: r.camX + 990, hp: T.BOSS_HP[lv], st: "walk", t: 0, cool: 0, flash: 0, stagT: 0,
              pbFrom: 0, pbTo: 0, pbT: 0, face: -1, teleMax: 1, enter: true, lane: 1 };
   r.bossBudget = T.WAVE_BUDGET[lv];
   r.bossSpawnT = 1.6;
@@ -261,7 +265,7 @@ function levelClear() {
 /* ---------------- scoring : every point goes through bump() ---------- */
 function pop(text, x, y, size, col) {
   var r = run;
-  r.pops.push({ t: text, x: clamp(x, 40, 920), y: clamp(y, 200, 492), s: size, c: col || AMBER, life: 0.5, age: 0 });
+  r.pops.push({ t: text, x: clamp(x, r.camX + 40, r.camX + 920), y: clamp(y, 200, 492), s: size, c: col || AMBER, life: 0.5, age: 0 });
   while (r.pops.length > 4) r.pops.shift();
 }
 function bump(n) {
@@ -373,8 +377,8 @@ function resolveShove() {
 }
 function clank(x, y, loneIntoArmour) {
   var r = run;
-  r.spanks.push({ x: clamp(x, 8, 952), y: y, t: 0 });
-  pop("CLANK", clamp(x, 60, 900), y - 46, 22, TINT);
+  r.spanks.push({ x: clamp(x, r.camX + 8, r.camX + 952), y: y, t: 0 });
+  pop("CLANK", clamp(x, r.camX + 60, r.camX + 900), y - 46, 22, TINT);
   if (loneIntoArmour && !r.seen.chain) { r.seen.chain = true; pushHint("NEEDS A CHAIN", 1.2); }
 }
 function launch(g) {
@@ -409,7 +413,12 @@ function updatePlayer(dt) {
   p.moving = false;
   if (l && !rg) { p.x -= T.PLAYER_SPEED * f * dt; p.face = -1; p.moving = true; }
   else if (rg && !l) { p.x += T.PLAYER_SPEED * f * dt; p.face = 1; p.moving = true; }
-  p.x = clamp(p.x, T.PLAYER_X_MIN, T.PLAYER_X_MAX);
+  if (r.phase !== "boss") {
+    /* Horizontal beat-'em-up scroll: the city moves as Jansen advances right;
+       the camera locks when the boss arrives (see startBoss). */
+    r.camX = clamp(p.x - T.CAMERA_ANCHOR, 0, T.CAMERA_MAX);
+  }
+  p.x = clamp(p.x, r.camX + T.PLAYER_X_MIN, r.camX + T.PLAYER_X_MAX);
 
   var up = keys.ArrowUp || keys.KeyW, dn = keys.ArrowDown || keys.KeyS;
   if (p.snapT > 0) {
@@ -450,7 +459,10 @@ function updateBoss(dt) {
   if (b.enter && b.pbT <= 0) {                          /* slides in to his anchor */
     b.x -= T.BOSS_ENTER_SPEED * dt;
     b.face = -1;
-    if (b.x <= T.BOSS_X_ANCHOR[lv]) { b.x = T.BOSS_X_ANCHOR[lv]; b.enter = false; }
+    if (b.x <= r.camX + T.BOSS_X_ANCHOR[lv]) {
+      b.x = r.camX + T.BOSS_X_ANCHOR[lv];
+      b.enter = false;
+    }
     return;
   }
   if (b.pbT > 0) {
@@ -483,7 +495,7 @@ function updateBoss(dt) {
     b.t -= dt;
     if (b.t <= 0) { b.st = "walk"; b.cool = T.BOSS_COOLDOWN_MS[lv] / 1000; }
   }
-  if (b.hp > 0) b.x = clamp(b.x, T.BOSS_X_MIN[lv], T.BOSS_X_MAX);
+  if (b.hp > 0) b.x = clamp(b.x, r.camX + T.BOSS_X_MIN[lv], r.camX + T.BOSS_X_MAX);
 }
 
 /* ---------------- grunts : telegraphed swing, same lane only -------- */
@@ -524,7 +536,7 @@ function updateGrunts(dt) {
       g.t -= dt;
       if (g.t <= 0) g.st = "walk";
     }
-    if (g.x < -40) r.grunts.splice(i, 1);              /* walked off the left edge: gone */
+    if (g.x < r.camX - 40) r.grunts.splice(i, 1);      /* walked off the left edge: gone */
   }
 }
 
@@ -535,7 +547,7 @@ function updateThrows(dt) {
     th = r.throws[i];
     th.t += dt;
     life = T.LAUNCH_LIFE_MS / 1000;
-    if (th.t >= life || th.x < -30 || th.x > W + 30) { r.throws.splice(i, 1); continue; }
+    if (th.t >= life || th.x < r.camX - 30 || th.x > r.camX + W + 30) { r.throws.splice(i, 1); continue; }
     th.x += th.dir * T.LAUNCH_SPEED * dt;
 
     th.trailT -= dt;
@@ -555,7 +567,7 @@ function updateThrows(dt) {
       pts = T.CHAIN_POINTS[n - 1];
       addScore(pts, g.x, T.LANE_Y[g.lane] - 56, 22);
       r.falls.push({ x: g.x, y: T.LANE_Y[g.lane], t: 0 });
-      r.tally = { t: "X" + n, x: clamp(th.sx, 40, 920), y: clamp(th.sy - 40, 200, 492), age: 0 };
+      r.tally = { t: "X" + n, x: clamp(th.sx, r.camX + 40, r.camX + 920), y: clamp(th.sy - 40, 200, 492), age: 0 };
     }
 
     /* boss: one resolution per launch, then the thug is gone */
@@ -569,12 +581,12 @@ function updateThrows(dt) {
         b.flash = 0.12;
         b.enter = false;
         b.pbFrom = b.x;
-        b.pbTo = clamp(b.x + th.dir * T.BOSS_PUSH, T.BOSS_X_MIN[r.level], T.BOSS_X_MAX);
+        b.pbTo = clamp(b.x + th.dir * T.BOSS_PUSH, r.camX + T.BOSS_X_MIN[r.level], r.camX + T.BOSS_X_MAX);
         b.pbT = 0.24;
         b.stagT = T.BOSS_STAGGER_MS / 1000;
         b.st = "walk"; b.cool = 0; b.t = 0;
-        addScore(T.BOSS_HIT_POINTS, clamp(b.x, 120, 840), 318, 28);
-        bossShards(clamp(edge, 8, 952), 420);
+        addScore(T.BOSS_HIT_POINTS, clamp(b.x, r.camX + 120, r.camX + 840), 318, 28);
+        bossShards(clamp(edge, r.camX + 8, r.camX + 952), 420);
         if (b.hp <= 0) { levelClear(); return; }
       }
       r.throws.splice(i, 1);
@@ -592,15 +604,15 @@ function updateSpawns(dt) {
     if (r.waveLeft > 0) {
       r.spawnT -= dt;
       if (r.spawnT <= 0) {
-        spawnGrunt(r.spawnX, (r.waveIx + r.waveLeft) % 2, false);
+        spawnGrunt(r.camX + 984 + r.spawnX, (r.waveIx + r.waveLeft) % 2, false);
         r.waveLeft--;
         r.spawnT = T.WAVE_SPAWN_MS / 1000;
         gap = T.WAVE_SPACING[0] + Math.random() * (T.WAVE_SPACING[1] - T.WAVE_SPACING[0]);
-        r.spawnX = Math.min(r.spawnX + gap, 1140);     /* staggered, but never far off-stage */
+        r.spawnX = Math.min(r.spawnX + gap, 156);      /* staggered just past the right edge */
       }
     } else if (r.flank) {
       r.flankT -= dt;
-      if (r.flankT <= 0) { spawnGrunt(-24, 1, true); r.flank = 0; }
+      if (r.flankT <= 0) { spawnGrunt(r.camX - 24, 1, true); r.flank = 0; }
     } else if (r.grunts.length === 0 && r.throws.length === 0) {
       if (r.waveIx === 0) { r.waveIx = 1; beginWave(); }
       else startBoss();
@@ -609,10 +621,9 @@ function updateSpawns(dt) {
     if (r.bossBudget > 0) {
       r.bossSpawnT -= dt;
       if (r.bossSpawnT <= 0) {
-        /* Boss-phase grunts enter in front of the boss so they are always
-           available to shove back into him; no need to get past him first. */
-        var frontX = clamp(r.boss.x - 90 - Math.random() * 30, 140, 760);
-        spawnGrunt(frontX, Math.random() < 0.5 ? 0 : 1, false);
+        /* The camera is locked during the boss fight; grunts walk in from
+           the right edge of the screen instead of popping in front of him. */
+        spawnGrunt(r.camX + 984, Math.random() < 0.5 ? 0 : 1, false);
         r.bossBudget--;
         r.bossSpawnT = T.WAVE_SPAWN_INTERVAL_MS[lv] / 1000;
       }
@@ -714,20 +725,28 @@ function drawSign(lv) {
 }
 function drawBackdrop(lv) {
   fill(0, 0, W, H, VOID);
+  var camX = run ? (run.camX || 0) : 0;
+  var factors = [0.18, 0.38, 0.68];
   ctx.save();
   ctx.beginPath(); ctx.rect(0, 96, W, 264); ctx.clip();
   for (var b = 0; b < SKY.length; b++) {
-    var band = SKY[b], i, j, c, top;
+    var band = SKY[b], i, j, k, c, top, px;
+    var shift = (camX * factors[b]) % W;
     ctx.globalAlpha = band.a;
     for (i = 0; i < band.cols.length; i++) {
       c = band.cols[i];
       top = band.base - c[2];
-      fill(c[0], top, c[1], 360 - top, CITYBLUE);
-      if (c[2] >= 62) fill(c[0] + (c[1] >> 1), top - 10, 2, 10, CITYBLUE);
-      if (c[3] && c[3].length) {
-        ctx.globalAlpha = band.a * 0.5;
-        for (j = 0; j < c[3].length; j++) fill(c[3][j][0], c[3][j][1], c[3][j][2], c[3][j][3], AMBER);
-        ctx.globalAlpha = band.a;
+      for (k = 0; k < 2; k++) {
+        px = c[0] - shift + k * W;
+        if (px > W || px + c[1] < 0) continue;
+        fill(px, top, c[1], 360 - top, CITYBLUE);
+        if (c[2] >= 62) fill(px + (c[1] >> 1), top - 10, 2, 10, CITYBLUE);
+        if (c[3] && c[3].length) {
+          ctx.globalAlpha = band.a * 0.5;
+          for (j = 0; j < c[3].length; j++)
+            fill(px + (c[3][j][0] - c[0]), c[3][j][1], c[3][j][2], c[3][j][3], AMBER);
+          ctx.globalAlpha = band.a;
+        }
       }
     }
     ctx.globalAlpha = 1;
@@ -737,10 +756,16 @@ function drawBackdrop(lv) {
   fill(0, 360, W, 6, CITYDARK);                          /* kerb */
   fill(0, 366, W, H - 366, VOID);                      /* belt */
   ctx.globalAlpha = 0.18;
-  for (var r = 0; r < REFLECT.length; r++) fill(REFLECT[r].x, REFLECT[r].y, REFLECT[r].w, 1, AMBER);
+  var rshift = (camX * 0.55) % W;
+  for (var r = 0; r < REFLECT.length; r++) {
+    var rx = (REFLECT[r].x - rshift) % W;
+    if (rx < 0) rx += W;
+    fill(rx, REFLECT[r].y, REFLECT[r].w, 1, AMBER);
+  }
   ctx.globalAlpha = 0.12;
+  var dshift = camX % 32;
   for (var y = 409; y <= 469; y += 60) {
-    for (var x = 0; x < W; x += 32) fill(x, y, 18, 2, STEEL);   /* lane guides */
+    for (var x = -dshift; x < W; x += 32) fill(x, y, 18, 2, STEEL);   /* lane guides */
   }
   ctx.globalAlpha = 1;
   /* lamp pool : the one gradient in the game, lighting the fight itself */
@@ -761,10 +786,14 @@ function drawRenee(x, y) {
   fillC(x, y - 26, 5.5, GREEN);
   fill(x - 10, y - 34, 20, 4, GREEN);
 }
-function drawGate(fall) {
-  var gx = 884, gy = 296, gw = 60, gh = 178;
+function drawGate(fall, baseX) {
+  var x0 = baseX || 0;
+  var gx = x0 + 884, gy = 296, gw = 60, gh = 178;
   ctx.save();
-  if (fall > 0) { ctx.translate(944, 474); ctx.rotate(fall * Math.PI / 2); ctx.translate(-944, -474); }
+  if (fall > 0) {
+    ctx.translate(x0 + 944, 474); ctx.rotate(fall * Math.PI / 2);
+    ctx.translate(-(x0 + 944), -474);
+  }
   fill(gx, gy, 8, gh, BRICK);
   fill(gx + gw - 8, gy, 8, gh, BRICK);
   fill(gx, gy, gw, 8, BRICK);
@@ -774,9 +803,10 @@ function drawGate(fall) {
 }
 function drawBelt(lv) {
   if (lv === 2) {
-    drawRenee(908, 470);                                /* visible from frame one of L3 */
+    var baseX = run ? run.camX : 0;
+    drawRenee(baseX + 908, 470);                        /* visible from frame one of L3 */
     var fall = (state === "RESCUE") ? clamp(run.rescueT / 0.4, 0, 1) : 0;
-    drawGate(fall);
+    drawGate(fall, baseX);
   }
 }
 function drawHero(p) {
@@ -832,7 +862,7 @@ function drawGrunt(g) {
     ctx.restore();
   }
   if (g.st === "swing") fill(f > 0 ? bx + 8 : bx - 20, by - 26, 12, 4, STEEL);
-  if (g.flank && x < 24) fill(4, y - 2, 16, 4, MAG);  /* flanker edge tick */
+  if (g.flank && x - run.camX < 24) fill(4, y - 2, 16, 4, MAG);  /* flanker edge tick */
 }
 function drawThrow(th) {
   ctx.save();
@@ -921,7 +951,7 @@ function drawPipRow(b) {
   if (!b || b.hp <= 0) return;
   var n = Math.ceil(b.hp / TUNE.BOSS_DMG_PER_GRUNT);
   var wTot = (n - 1) * 16 + 12;
-  var x0 = clamp(b.x - wTot / 2, 8, W - wTot - 8);
+  var x0 = clamp(b.x - wTot / 2, run.camX + 8, run.camX + W - wTot - 8);
   for (var i = 0; i < n; i++) fill(x0 + i * 16, 340, 12, 12, AMBER);
 }
 function drawHud() {
@@ -945,6 +975,8 @@ function drawHint() {
 function drawPlayfield(hud) {
   var r = run, i, tick = false;
   drawBelt(r.level);
+  ctx.save();
+  ctx.translate(-r.camX, 0);
   if (r.boss) drawBoss(r.boss);
   for (i = 0; i < r.grunts.length; i++) drawGrunt(r.grunts[i]);
   drawHero(r.p);
@@ -952,11 +984,13 @@ function drawPlayfield(hud) {
   drawFalls();
   drawDots();
   drawSpanks();
-  if (r.flank && r.flankT <= 0.3) tick = true;
-  for (i = 0; i < r.grunts.length; i++) if (r.grunts[i].flank && r.grunts[i].x < 0) tick = true;
-  if (tick) fill(4, TUNE.LANE_Y[1] - 2, 16, 4, MAG);   /* flanker edge tick, 0.30 s ahead */
   drawPops();
   drawPipRow(r.boss);
+  ctx.restore();
+  if (r.flank && r.flankT <= 0.3) tick = true;
+  for (i = 0; i < r.grunts.length; i++)
+    if (r.grunts[i].flank && r.grunts[i].x - r.camX < 0) tick = true;
+  if (tick) fill(4, TUNE.LANE_Y[1] - 2, 16, 4, MAG);   /* flanker edge tick, 0.30 s ahead */
   drawHint();
   if (hud) drawHud();
 }
@@ -964,7 +998,8 @@ function drawRescueScene() {
   var r = run, u = clamp((r.rescueT - 0.3) / 0.6, 0, 1), e = ease(u);
   drawGate(clamp(r.rescueT / 0.4, 0, 1));
   drawRenee(908 + (700 - 908) * e, 470);
-  drawHero({ x: r.p.x + (760 - r.p.x) * e, y: 470, face: -1, wind: 0, tickT: 0,
+  var startX = r.p.x - r.camX;
+  drawHero({ x: startX + (760 - startX) * e, y: 470, face: -1, wind: 0, tickT: 0,
              hurtT: 0, invulnT: 0, moving: false, snapT: 0 });
   drawFalls();
   drawDots();

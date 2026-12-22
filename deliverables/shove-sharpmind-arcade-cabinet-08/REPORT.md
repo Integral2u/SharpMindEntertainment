@@ -51,8 +51,10 @@ Gamepad baseline: A shove, B enter, Y pause, X replay.
 - The boss is a bottom-lane (front lane) fighter: on the top/back lane Jansen can walk **behind
   him without contact or attack damage**. Boss contact and swing hits only resolve on the
   bottom lane, while launched grunts still damage the boss from either lane.
-- Boss-phase grunts now spawn **in front of the boss** (about 90–120 px to his left), so every
-  boss always has grunts available to shove into him without needing to get behind him first.
+- **Horizontal scroller:** the city, reflections and lane guides now scroll with Jansen as he
+  advances right through the waves (camera follows him up to a two-screen belt). When the boss
+  arrives the camera locks for the boss arena, the street stops scrolling, and boss-phase grunts
+  walk on screen from the right edge instead of popping in front of the boss.
 - The skyline is now **blue buildings** (`CITYBLUE #2A5F8F`, dark blue kerb `CITYDARK #173B59`)
   with lit windows and rooftop antennae, replacing the old dark maroon blocks that blended into
   Jansen's cap.
