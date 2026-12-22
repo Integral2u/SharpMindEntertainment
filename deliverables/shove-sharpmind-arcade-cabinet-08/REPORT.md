@@ -55,11 +55,15 @@ Gamepad baseline: A shove, B enter, Y pause, X replay.
   advances right through the waves (camera follows him up to a two-screen belt). When the boss
   arrives the camera locks for the boss arena, the street stops scrolling, and boss-phase grunts
   walk on screen from the right edge instead of popping in front of the boss.
-- **Layered draw order:** grunts are drawn before bosses, so grunts are always behind the boss
-  silhouette rather than covering him.
-- **Active bosses:** bosses now switch between the low and high lanes every 3–5.5 seconds, throw
-  a projectile every 4–7 seconds (dodge by changing lane), and have a wider horizontal chase
-  range (`BOSS_X_MIN` 600/600/620, max 860) with a little more speed.
-- The skyline is now **blue buildings** (`CITYBLUE #2A5F8F`, dark blue kerb `CITYDARK #173B59`)
-  with lit windows and rooftop antennae, replacing the old dark maroon blocks that blended into
-  Jansen's cap.
+- **Layered draw order:** grunts are drawn first, then Jansen, then the boss. Both grunts and
+  the player are always behind the boss silhouette when overlapping.
+- **Active bosses:** bosses switch between the low and high lanes every 3–5.5 seconds with a
+  smooth 420 ms eased hop (no jump), throw a projectile every 4–7 seconds (dodge by changing
+  lane), and have a wider horizontal chase range (`BOSS_X_MIN` 600/600/620, max 860) with a
+  little more speed. Contact and swing damage follow the boss's current lane.
+- **50/50 passer grunts:** half of all spawned grunts are passers that keep walking in their
+  entry direction straight past the boss and player, ignoring attack stops and grunt spacing,
+  and leave the far side of the screen. The other half stop, telegraph and attack as before.
+- The skyline is now **opaque** blue buildings in three solid blue shades (`#15364D`, `#1E4B70`,
+  `#2A5F8F`) with opaque amber windows (`#C0923B`) and rooftop antennae, replacing the old
+  translucent dark maroon blocks that blended into Jansen's cap.

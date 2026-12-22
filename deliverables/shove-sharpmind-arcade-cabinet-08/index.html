@@ -72,6 +72,7 @@ var TUNE = {
   BOSS_X_MIN: [600, 600, 620], /* wider chase lane while passable so bosses feel active */
   BOSS_LANE_MIN_MS: 3000,
   BOSS_LANE_MAX_MS: 5500,
+  BOSS_LANE_SHIFT_MS: 420,
   BOSS_THROW_MIN_MS: 4000,
   BOSS_THROW_MAX_MS: 7000,
   BOSS_SHOT_SPEED: 280,
@@ -93,6 +94,7 @@ var TUNE = {
 var VOID = "#0D121C", BRICK = "#3A2233", AMBER = "#FFB020", STEEL = "#E8F3F8",
     MAG = "#FF4F7B", GREEN = "#6EE07A", TINT = "#70777F";
 var CITYBLUE = "#2A5F8F", CITYDARK = "#173B59";
+var CITYBLUES = ["#15364D", "#1E4B70", "#2A5F8F"], CITYWIN = "#C0923B";
 
 var W = 960, H = 540, STEP = 1 / 120;
 var LANE_NAMES = ["RIVETS STREET", "MARKET BACKLOT", "THE LOCK"];
@@ -170,7 +172,7 @@ for (var ri = 0; ri < 24; ri++) rain.push({ x: (ri * 137.5) % W, y: 96 + ((ri * 
 
 /* blue skyline slabs + wet reflections (static, art 3) */
 var SKY = (function () {
-  var out = [], bases = [196, 268, 344], alphas = [0.48, 0.72, 1], b;
+  var out = [], bases = [196, 268, 344], b;
   for (b = 0; b < 3; b++) {
     var cols = [], x = 0, i = 0;
     while (x < W) {
@@ -187,7 +189,7 @@ var SKY = (function () {
       cols.push([x, w, h, wins]);
       x += w + 2 + ((i * 3 + b) % 5); i++;
     }
-    out.push({ base: bases[b], a: alphas[b], cols: cols });
+    out.push({ base: bases[b], color: CITYBLUES[b], cols: cols });
   }
   return out;
 })();
@@ -244,6 +246,7 @@ function startBoss() {
   r.p.x = clamp(r.p.x, r.camX + T.PLAYER_X_MIN, r.camX + T.BOSS_X_ANCHOR[lv] - 150);
   r.boss = { x: r.camX + 990, hp: T.BOSS_HP[lv], st: "walk", t: 0, cool: 0, flash: 0, stagT: 0,
              pbFrom: 0, pbTo: 0, pbT: 0, face: -1, teleMax: 1, enter: true, lane: 1,
+             prevLane: 1, shiftT: 0, shiftMax: 0,
              laneT: 3 + Math.random() * 2.5, throwT: 4 + Math.random() * 3 };
   r.bossBudget = T.WAVE_BUDGET[lv];
   r.bossSpawnT = 1.6;
@@ -452,12 +455,22 @@ function hurt(n) {
 function solidBoss() {
   var r = run, b = r.boss, p = r.p;
   if (!b || b.hp <= 0) return;
+  if (b.shiftT > 0) return;                            /* airborne lane hop: no contact */
   var bossLane = (b.lane === undefined) ? 1 : b.lane;
   if (p.lane !== bossLane) return;                     /* top lane passes behind him */
   /* Compact contact box, no push-back: Jansen can pass through the boss,
      paying one 2-pip contact hit if he is not already invulnerable. */
   if (p.x + 12 > b.x - 20 && p.x - 12 < b.x + 20)
     hurt(TUNE.BOSS_CONTACT_PIPS);
+}
+function bossLaneY(b) {
+  var lane = (b.lane === undefined) ? 1 : b.lane;
+  var prev = (b.prevLane === undefined) ? lane : b.prevLane;
+  if (b.shiftT > 0 && b.shiftMax > 0) {
+    var u = ease(1 - clamp(b.shiftT / b.shiftMax, 0, 1));
+    return TUNE.LANE_Y[prev] + (TUNE.LANE_Y[lane] - TUNE.LANE_Y[prev]) * u;
+  }
+  return TUNE.LANE_Y[lane];
 }
 function updateBoss(dt) {
   var r = run, b = r.boss, p = r.p, T = TUNE, lv = r.level;
@@ -477,6 +490,16 @@ function updateBoss(dt) {
     b.x = b.pbFrom + (b.pbTo - b.pbFrom) * ease(1 - b.pbT / 0.24);
     if (b.pbT <= 0) b.x = b.pbTo;
   }
+  if (b.shiftT > 0) {
+    b.shiftT -= dt;
+    if (b.shiftT <= 0) {
+      b.shiftT = 0;
+      b.prevLane = (b.lane === undefined) ? 1 : b.lane;
+    }
+    if (b.hp > 0) b.x = clamp(b.x, r.camX + T.BOSS_X_MIN[lv], r.camX + T.BOSS_X_MAX);
+    b.face = (p.x >= b.x) ? 1 : -1;
+    return;
+  }
   if (b.stagT > 0) b.stagT -= dt;
   if (b.cool > 0) b.cool -= dt;
 
@@ -484,7 +507,10 @@ function updateBoss(dt) {
   b.laneT -= dt;
   if (b.laneT <= 0 && b.st === "walk" && b.stagT <= 0) {
     var curLane = (b.lane === undefined) ? 1 : b.lane;
+    b.prevLane = curLane;
     b.lane = curLane === 1 ? 0 : 1;
+    b.shiftT = T.BOSS_LANE_SHIFT_MS / 1000;
+    b.shiftMax = b.shiftT;
     b.laneT = T.BOSS_LANE_MIN_MS / 1000
       + Math.random() * (T.BOSS_LANE_MAX_MS - T.BOSS_LANE_MIN_MS) / 1000;
     b.cool = Math.min(b.cool, 0.25);
@@ -546,12 +572,18 @@ function updateGrunts(dt) {
     g = r.grunts[i];
     dx = p.x - g.x; ad = Math.abs(dx); gap = ad - 25;
     if (g.st === "walk") {
-      if (g.lane === p.lane && gap <= T.GRUNT_RANGE) { g.st = "tele"; g.t = teleS; g.teleMax = teleS; }
-      else if (ad > 6) {
-        dirx = dx > 0 ? 1 : -1;
-        if (g.flank || lineClear(g, dirx)) g.x += dirx * walk * dt;
+      if (g.pass) {
+        dirx = g.flank ? 1 : -1;                       /* 50/50 passers keep walking past player and boss */
+        g.x += dirx * walk * dt;
+        g.face = dirx;
+      } else {
+        if (g.lane === p.lane && gap <= T.GRUNT_RANGE) { g.st = "tele"; g.t = teleS; g.teleMax = teleS; }
+        else if (ad > 6) {
+          dirx = dx > 0 ? 1 : -1;
+          if (g.flank || lineClear(g, dirx)) g.x += dirx * walk * dt;
+        }
+        g.face = dx >= 0 ? 1 : -1;
       }
-      g.face = dx >= 0 ? 1 : -1;
     } else if (g.st === "tele") {
       g.t -= dt;
       if (g.t <= 0) {
@@ -565,7 +597,7 @@ function updateGrunts(dt) {
       g.t -= dt;
       if (g.t <= 0) g.st = "walk";
     }
-    if (g.x < r.camX - 40) r.grunts.splice(i, 1);      /* walked off the left edge: gone */
+    if (g.x < r.camX - 40 || g.x > r.camX + W + 40) r.grunts.splice(i, 1); /* walked off-screen: gone */
   }
 }
 
@@ -642,7 +674,9 @@ function updateShots(dt) {
 }
 
 /* ---------------- spawns --------------------------------------------- */
-function spawnGrunt(x, lane, flank) {  run.grunts.push({ x: x, lane: lane, st: "walk", t: 0, face: -1, flank: flank, teleMax: 1 });
+function spawnGrunt(x, lane, flank) {
+  run.grunts.push({ x: x, lane: lane, st: "walk", t: 0, face: -1, flank: flank, teleMax: 1,
+                    pass: Math.random() < 0.5 });
 }
 function updateSpawns(dt) {
   var r = run, T = TUNE, lv = r.level, gap;
@@ -772,6 +806,7 @@ function drawSign(lv) {
   for (var k = 0; k < 5; k++) fillC(656 + k * 32, 124, 3, c);
 }
 function drawBackdrop(lv) {
+  ctx.globalAlpha = 1;
   fill(0, 0, W, H, VOID);
   var camX = run ? (run.camX || 0) : 0;
   var factors = [0.18, 0.38, 0.68];
@@ -780,24 +815,20 @@ function drawBackdrop(lv) {
   for (var b = 0; b < SKY.length; b++) {
     var band = SKY[b], i, j, k, c, top, px;
     var shift = (camX * factors[b]) % W;
-    ctx.globalAlpha = band.a;
     for (i = 0; i < band.cols.length; i++) {
       c = band.cols[i];
       top = band.base - c[2];
       for (k = 0; k < 2; k++) {
         px = c[0] - shift + k * W;
         if (px > W || px + c[1] < 0) continue;
-        fill(px, top, c[1], 360 - top, CITYBLUE);
-        if (c[2] >= 62) fill(px + (c[1] >> 1), top - 10, 2, 10, CITYBLUE);
+        fill(px, top, c[1], 360 - top, band.color);
+        if (c[2] >= 62) fill(px + (c[1] >> 1), top - 10, 2, 10, band.color);
         if (c[3] && c[3].length) {
-          ctx.globalAlpha = band.a * 0.5;
           for (j = 0; j < c[3].length; j++)
-            fill(px + (c[3][j][0] - c[0]), c[3][j][1], c[3][j][2], c[3][j][3], AMBER);
-          ctx.globalAlpha = band.a;
+            fill(px + (c[3][j][0] - c[0]), c[3][j][1], c[3][j][2], c[3][j][3], CITYWIN);
         }
       }
     }
-    ctx.globalAlpha = 1;
   }
   ctx.restore();
   drawSign(lv);
@@ -922,7 +953,7 @@ function drawThrow(th) {
 }
 function drawBoss(b) {
   var lv = run.level, lane = (b.lane === undefined) ? 1 : b.lane;
-  var top = TUNE.LANE_Y[lane] - 98, h = 96, lean = 0;
+  var top = bossLaneY(b) - 98, h = 96, lean = 0;
   if (b.st === "tele") lean = -b.face * 10 * clamp(1 - b.t / b.teleMax, 0, 1);
   else if (b.stagT > 0) lean = -b.face * 4;
   var bx = b.x + lean;
@@ -1012,8 +1043,7 @@ function drawPipRow(b) {
   if (!b || b.hp <= 0) return;
   var n = Math.ceil(b.hp / TUNE.BOSS_DMG_PER_GRUNT);
   var wTot = (n - 1) * 16 + 12;
-  var lane = (b.lane === undefined) ? 1 : b.lane;
-  var py = TUNE.LANE_Y[lane] - 98 - 32;
+  var py = bossLaneY(b) - 98 - 32;
   var x0 = clamp(b.x - wTot / 2, run.camX + 8, run.camX + W - wTot - 8);
   for (var i = 0; i < n; i++) fill(x0 + i * 16, py, 12, 12, AMBER);
 }
@@ -1041,8 +1071,8 @@ function drawPlayfield(hud) {
   ctx.save();
   ctx.translate(-r.camX, 0);
   for (i = 0; i < r.grunts.length; i++) drawGrunt(r.grunts[i]);
-  if (r.boss) drawBoss(r.boss);
   drawHero(r.p);
+  if (r.boss) drawBoss(r.boss);
   for (i = 0; i < r.throws.length; i++) drawThrow(r.throws[i]);
   drawShots();
   drawFalls();
