@@ -44,5 +44,12 @@ Gamepad baseline: A shove, B enter, Y pause, X replay.
 - Chained shoves now bowl grunts **only in the same lane as the launched grunt**; grunts in the
   other lane are no longer knocked down regardless of height.
 - The boss stays at his right-side anchor (x >= 780 on L1/L2, x >= 800 on L3) instead of chasing
-  all the way to the left edge. Grunts reach Jansen beside the boss and can be shoved into him,
-  so the yellow first boss (BRASSNECK) is no longer an unpushable wall.
+  all the way to the left edge.
+- Boss collision is now a compact contact box with **no push-back** — Jansen can pass through
+  BRASSNECK (taking at most one 2-pip contact hit thanks to the 0.6 s grace) instead of being
+  walled off by an invisible box.
+- Boss-phase grunts now spawn **in front of the boss** (about 90–120 px to his left), so every
+  boss always has grunts available to shove into him without needing to get behind him first.
+- The skyline is now **blue buildings** (`CITYBLUE #2A5F8F`, dark blue kerb `CITYDARK #173B59`)
+  with lit windows and rooftop antennae, replacing the old dark maroon blocks that blended into
+  Jansen's cap.

@@ -81,9 +81,10 @@ var TUNE = {
   INPUT_GUARD_MS: 350
 };
 
-/* ---------------- palette : six colours, nothing else ---------------- */
+/* ---------------- palette : six colours, plus the blue night skyline ------- */
 var VOID = "#0D121C", BRICK = "#3A2233", AMBER = "#FFB020", STEEL = "#E8F3F8",
     MAG = "#FF4F7B", GREEN = "#6EE07A", TINT = "#70777F";
+var CITYBLUE = "#2A5F8F", CITYDARK = "#173B59";
 
 var W = 960, H = 540, STEP = 1 / 120;
 var LANE_NAMES = ["RIVETS STREET", "MARKET BACKLOT", "THE LOCK"];
@@ -159,16 +160,24 @@ function saveBest() { try { localStorage.setItem("shove.best", String(best)); } 
 var rain = [];
 for (var ri = 0; ri < 24; ri++) rain.push({ x: (ri * 137.5) % W, y: 96 + ((ri * 83) % 264) });
 
-/* fixed skyline slabs + wet reflections (static, art 3) */
+/* blue skyline slabs + wet reflections (static, art 3) */
 var SKY = (function () {
-  var out = [], bases = [196, 268, 344], alphas = [0.4, 0.65, 1], b;
+  var out = [], bases = [196, 268, 344], alphas = [0.48, 0.72, 1], b;
   for (b = 0; b < 3; b++) {
     var cols = [], x = 0, i = 0;
     while (x < W) {
-      var w = 32 + ((i * 13 + b * 7) % 33);
-      var h = 24 + ((i * 5 + b * 3) % 5) * 12;
-      cols.push([x, w, h]);
-      x += w; i++;
+      var w = 34 + ((i * 13 + b * 7) % 33);
+      var h = 30 + ((i * 5 + b * 3) % 5) * 14;
+      var top = bases[b] - h;
+      var wins = [];
+      for (var wy = top + 8; wy < bases[b] - 7; wy += 13) {
+        for (var wx = x + 6; wx < x + w - 6; wx += 10) {
+          if ((((wx / 10) | 0) + ((wy / 13) | 0) + i + b) % 4 === 0)
+            wins.push([wx, wy, 3, 5]);
+        }
+      }
+      cols.push([x, w, h, wins]);
+      x += w + 2 + ((i * 3 + b) % 5); i++;
     }
     out.push({ base: bases[b], a: alphas[b], cols: cols });
   }
@@ -427,12 +436,10 @@ function hurt(n) {
 function solidBoss() {
   var r = run, b = r.boss, p = r.p;
   if (!b || b.hp <= 0) return;
-  if (p.x + 13 > b.x - 28 && p.x - 13 < b.x + 28) {
-    var L = b.x - 41, R = b.x + 41, t = (p.x < b.x) ? L : R;
-    if (t > TUNE.PLAYER_X_MAX) t = L;                 /* no room on the right: step out left */
-    p.x = clamp(t, TUNE.PLAYER_X_MIN, TUNE.PLAYER_X_MAX);
+  /* Compact contact box, no push-back: Jansen can pass through the boss,
+     paying one 2-pip contact hit if he is not already invulnerable. */
+  if (p.x + 12 > b.x - 20 && p.x - 12 < b.x + 20)
     hurt(TUNE.BOSS_CONTACT_PIPS);
-  }
 }
 function updateBoss(dt) {
   var r = run, b = r.boss, p = r.p, T = TUNE, lv = r.level;
@@ -598,7 +605,10 @@ function updateSpawns(dt) {
     if (r.bossBudget > 0) {
       r.bossSpawnT -= dt;
       if (r.bossSpawnT <= 0) {
-        spawnGrunt(984, Math.random() < 0.5 ? 0 : 1, false);
+        /* Boss-phase grunts enter in front of the boss so they are always
+           available to shove back into him; no need to get past him first. */
+        var frontX = clamp(r.boss.x - 90 - Math.random() * 30, 140, 760);
+        spawnGrunt(frontX, Math.random() < 0.5 ? 0 : 1, false);
         r.bossBudget--;
         r.bossSpawnT = T.WAVE_SPAWN_INTERVAL_MS[lv] / 1000;
       }
@@ -703,19 +713,24 @@ function drawBackdrop(lv) {
   ctx.save();
   ctx.beginPath(); ctx.rect(0, 96, W, 264); ctx.clip();
   for (var b = 0; b < SKY.length; b++) {
-    var band = SKY[b], i, c;
+    var band = SKY[b], i, j, c, top;
     ctx.globalAlpha = band.a;
     for (i = 0; i < band.cols.length; i++) {
       c = band.cols[i];
-      fill(c[0], band.base - c[2], c[1], 360 - (band.base - c[2]), BRICK);
+      top = band.base - c[2];
+      fill(c[0], top, c[1], 360 - top, CITYBLUE);
+      if (c[2] >= 62) fill(c[0] + (c[1] >> 1), top - 10, 2, 10, CITYBLUE);
+      if (c[3] && c[3].length) {
+        ctx.globalAlpha = band.a * 0.5;
+        for (j = 0; j < c[3].length; j++) fill(c[3][j][0], c[3][j][1], c[3][j][2], c[3][j][3], AMBER);
+        ctx.globalAlpha = band.a;
+      }
     }
-    ctx.globalAlpha = 0.08;
-    for (i = 0; i < 6; i++) fill(110 + b * 230 + i * 14, 300 + b * 16, 4, 4, STEEL);
     ctx.globalAlpha = 1;
   }
   ctx.restore();
   drawSign(lv);
-  fill(0, 360, W, 6, BRICK);                           /* kerb */
+  fill(0, 360, W, 6, CITYDARK);                          /* kerb */
   fill(0, 366, W, H - 366, VOID);                      /* belt */
   ctx.globalAlpha = 0.18;
   for (var r = 0; r < REFLECT.length; r++) fill(REFLECT[r].x, REFLECT[r].y, REFLECT[r].w, 1, AMBER);
